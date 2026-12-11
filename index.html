@@ -347,8 +347,9 @@ function cartHtml(){
   <div class="totalrow"><span>${UI.part?'This customer pays':'Total'}</span><span>${M(t)} ${CUR}</span></div>
   <div class="seg"><button class="${UI.pay==='cash'?'on':''}" data-act="pay" data-v="cash">💵 Cash</button><button class="${UI.pay==='visa'?'on':''}" data-act="pay" data-v="visa">💳 Visa</button><button class="${UI.pay==='mobile'?'on':''}" data-act="pay" data-v="mobile">📱 Mobile</button><button class="${UI.pay==='split'?'on':''}" data-act="pay" data-v="split">Mixed</button></div>
   ${UI.pay==='cash'?`<label class="f">Cash received (optional, to calculate change)</label><input id="rcv" inputmode="decimal" placeholder="0.000"><div id="chg" class="sub" style="margin:6px 2px"></div>`:''}
-  ${UI.pay==='mobile'?`<div class="sub" style="margin:2px">Mobile payment = paid by phone number or bank transfer.</div>`:''}
-  ${UI.pay==='split'?`<div class="two"><div><label class="f">Paid in cash</label><input id="spc" inputmode="decimal" placeholder="0.000"></div><div><label class="f">Paid by Visa</label><input id="spk" inputmode="decimal" placeholder="0.000"></div></div><div id="spv" class="sub" style="margin:6px 2px">Mobile / transfer part: ${M(t)}</div>`:''}
+  ${UI.pay==='visa'?`<label class="f">💳 Visa amount <small>(empty = full total · the rest is paid in cash)</small></label><input id="pva" inputmode="decimal" placeholder="${M(t)}">`:''}
+  ${UI.pay==='mobile'?`<label class="f">📱 Mobile amount <small>(empty = full total · the rest is paid in cash)</small></label><input id="pva" inputmode="decimal" placeholder="${M(t)}"><div class="sub" style="margin:2px">Mobile payment = paid by phone number or bank transfer.</div>`:''}
+  ${UI.pay==='split'?`<div class="two"><div><label class="f">💵 Cash</label><input id="spc" inputmode="decimal" placeholder="0.000"></div><div><label class="f">💳 Visa</label><input id="spk" inputmode="decimal" placeholder="0.000"></div></div><label class="f">📱 Mobile / transfer <small>(leave empty = the rest)</small></label><input id="spm" inputmode="decimal" placeholder="0.000"><div id="spv" class="sub" style="margin:6px 2px">Mobile / transfer part: ${M(t)}</div>`:''}
   <div style="height:8px"></div><button class="btn primary big" data-act="paySave" ${t>0?'':'disabled'}>✔ Save sale · ${M(t)} ${CUR}</button>
   <div class="two" style="margin-top:8px"><button class="btn" data-act="closeModal">Keep selling</button><button class="btn danger" data-act="cartClear">Clear cart</button></div>`;
 }
@@ -360,15 +361,17 @@ function editHtml(){
   <div class="inl" style="margin:8px 0"><select id="esp">${DB.products.filter(p=>p.active!==false).map(p=>`<option value="${p.id}">${esc(p.name)} · ${M(p.price)}</option>`).join('')}</select><button class="btn" data-act="esAdd">＋ Add item</button></div>
   <div class="totalrow"><span>Total</span><span>${M(t)} ${CUR}</span></div>
   <div class="seg">${[['cash','💵 Cash'],['visa','💳 Visa'],['mobile','📱 Mobile'],['split','Mixed']].map(x=>`<button class="${ES.pay===x[0]?'on':''}" data-act="esPay" data-v="${x[0]}">${x[1]}</button>`).join('')}</div>
-  ${ES.pay==='split'?`<div class="two"><div><label class="f">Paid in cash</label><input id="esc" inputmode="decimal" value="${ES.cash?M(ES.cash):''}" placeholder="0.000"></div><div><label class="f">Paid by Visa</label><input id="esk" inputmode="decimal" value="${ES.visa?M(ES.visa):''}" placeholder="0.000"></div></div><div class="sub" style="margin:6px 2px">The rest is Mobile / transfer.</div>`:''}
+  ${ES.pay==='visa'||ES.pay==='mobile'?`<label class="f">${ES.pay==='visa'?'💳 Visa':'📱 Mobile'} amount <small>(empty = full total · the rest is cash)</small></label><input id="esa" inputmode="decimal" value="${(()=>{const a=ES.pay==='visa'?ES.visa:ES.mobile;return a&&a<t?M(a):''})()}" placeholder="${M(t)}">`:''}
+  ${ES.pay==='split'?`<div class="two"><div><label class="f">💵 Cash</label><input id="esc" inputmode="decimal" value="${ES.cash?M(ES.cash):''}" placeholder="0.000"></div><div><label class="f">💳 Visa</label><input id="esk" inputmode="decimal" value="${ES.visa?M(ES.visa):''}" placeholder="0.000"></div></div><label class="f">📱 Mobile / transfer <small>(empty = the rest)</small></label><input id="esm" inputmode="decimal" value="${ES.mobile?M(ES.mobile):''}" placeholder="0.000">`:''}
   <div style="height:8px"></div><div class="two"><button class="btn" data-act="closeModal">Cancel</button><button class="btn primary" data-act="esSave">Save changes</button></div>`}
-function editSale(id){const x=DB.sales.find(y=>y.id===id);if(!x)return;ES={id,items:x.items.map(i=>({...i})),pay:payOf(x),cash:x.cash||0,visa:x.visa||0};UI.modal='edit';openModal(editHtml())}
+function editSale(id){const x=DB.sales.find(y=>y.id===id);if(!x)return;ES={id,items:x.items.map(i=>({...i})),pay:payOf(x),cash:x.cash||0,visa:x.visa||0,mobile:x.mobile||0};UI.modal='edit';openModal(editHtml())}
 function openCart(){UI.modal='cart';openModal(cartHtml())}
 function saveSale(){
   const sel=payLines();if(!sel.length)return toast('Choose at least one item');const total=payTotal();let cash,visa;
   let mobile=0;
-  if(UI.pay==='cash'){cash=total;visa=0}else if(UI.pay==='visa'){cash=0;visa=total}else if(UI.pay==='mobile'){cash=0;visa=0;mobile=total}
-  else{const n=v=>{const t=v.trim();return t?P(t):0},c=n($('#spc').value),k=n($('#spk').value);if(!(c>=0&&k>=0&&c+k<=total))return toast('Cash + Visa must not exceed '+M(total));cash=c;visa=k;mobile=total-c-k}
+  if(UI.pay==='cash'){cash=total;visa=0}else if(UI.pay==='visa'||UI.pay==='mobile'){const t=($('#pva')||{value:''}).value.trim(),a=t?P(t):total;if(!(a>0&&a<=total))return toast('Amount must be between 0 and '+M(total));cash=total-a;if(UI.pay==='visa'){visa=a}else{visa=0;mobile=a}}
+  else{const n=v=>{const t=v.trim();return t?P(t):0},c=n($('#spc').value),k=n($('#spk').value),mt=$('#spm').value.trim();if(!(c>=0&&k>=0&&c+k<=total))return toast('Cash + Visa must not exceed '+M(total));cash=c;visa=k;
+    if(mt){const m=P(mt);if(!(m>=0)||c+k+m!==total)return toast('Cash + Visa + Mobile must equal '+M(total));mobile=m}else mobile=total-c-k}
   DB.sales.push({id:uid(),ts:Date.now(),date:UI.date,items:sel.map(x=>({name:x.l.name,cat:x.l.cat,price:x.l.price,qty:x.n})),total,cash,visa,mobile,staff:DB.shop.staff||'',void:false});
   for(const x of sel)x.l.qty-=x.n;UI.cart=UI.cart.filter(l=>l.qty>0);UI.take={};UI.pay='cash';save();
   if(UI.cart.length&&UI.part){toast('Saved · '+M(total)+' · next customer');$('#modal .sheet').innerHTML=cartHtml()}else{UI.cart=[];UI.part=false;closeModal();toast('Saved · '+M(total)+' '+CUR)}
@@ -719,8 +722,9 @@ function act(a,v,el){
     case'esAdd':{const pr=DB.products.find(x=>x.id===$('#esp').value);if(!pr)break;const ex=ES.items.find(i=>i.name===pr.name&&i.price===pr.price);if(ex)ex.qty++;else ES.items.push({name:pr.name,cat:pr.cat,price:pr.price,qty:1});$('#modal .sheet').innerHTML=editHtml();break}
     case'esSave':{const x=DB.sales.find(y=>y.id===ES.id);if(!x)break;if(!ES.items.length)return toast('Add at least one item (or Void the sale)');
       const total=ES.items.reduce((a,i)=>a+i.qty*i.price,0);let cash=0,visa=0,mobile=0;
-      if(ES.pay==='cash')cash=total;else if(ES.pay==='visa')visa=total;else if(ES.pay==='mobile')mobile=total;
-      else{const g=id=>{const t=$('#'+id).value.trim();return t?P(t):0},c=g('esc'),k=g('esk');if(!(c>=0&&k>=0&&c+k<=total))return toast('Cash + Visa must not exceed '+M(total));cash=c;visa=k;mobile=total-c-k}
+      if(ES.pay==='cash')cash=total;else if(ES.pay==='visa'||ES.pay==='mobile'){const t=$('#esa').value.trim(),a=t?P(t):total;if(!(a>0&&a<=total))return toast('Amount must be between 0 and '+M(total));cash=total-a;if(ES.pay==='visa')visa=a;else mobile=a}
+      else{const g=id=>{const t=$('#'+id).value.trim();return t?P(t):0},c=g('esc'),k=g('esk'),mt=$('#esm').value.trim();if(!(c>=0&&k>=0&&c+k<=total))return toast('Cash + Visa must not exceed '+M(total));cash=c;visa=k;
+        if(mt){const m=P(mt);if(!(m>=0)||c+k+m!==total)return toast('Cash + Visa + Mobile must equal '+M(total));mobile=m}else mobile=total-c-k}
       Object.assign(x,{items:ES.items,total,cash,visa,mobile,mod:Date.now()});ES=null;save();closeModal();toast('Sale updated');render();break}
     case'reloadApp':location.reload();break;
     case'chkUpd':{toast('Checking for updates…');const r=window.SWREG;if(!r){toast('Updates work only in the installed app');break}r.update().then(()=>setTimeout(()=>{if(!window.__rl)toast('You have the latest version ('+APPV+')')},2500)).catch(()=>toast('Could not check. Are you online?'));break}
@@ -741,7 +745,7 @@ document.addEventListener('change',e=>{const t=e.target;if(t.dataset.chg==='date
 document.addEventListener('input',e=>{
   const id=e.target.id;
   if(id==='rcv'){const r=P(e.target.value),t=payTotal();$('#chg').textContent=r>=t?'Change to give: '+M(r-t)+' '+CUR:(r>0?'Short by '+M(t-r):'')}
-  if(id==='spc'||id==='spk'){const t=payTotal(),g=v=>{const x=P($('#'+v).value);return isFinite(x)?x:0},m=t-g('spc')-g('spk');$('#spv').textContent=m>=0?'Mobile / transfer part: '+M(m):'Cash + Visa exceeds the total'}
+  if(id==='spc'||id==='spk'||id==='spm'){const t=payTotal(),g=v=>{const x=P($('#'+v).value);return isFinite(x)?x:0},m=t-g('spc')-g('spk'),mm=$('#spm').value.trim();$('#spv').textContent=m<0?'Cash + Visa exceeds the total':mm?(g('spm')===m?'Total matches ✓':'Cash + Visa + Mobile must equal '+M(t)+' (difference '+M(m-g('spm'))+')'):'Mobile / transfer part: '+M(m)}
   if(id==='pq'||id==='pup'||id==='pt')recalc(id);
 });
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='pinIn')act('unlock')});
@@ -782,7 +786,7 @@ function loadDemo(){
   DB.days[addDays(t,-20)]={opening:20000,counted:null};save();toast('Sample data loaded');render();
 }
 
-const APPV='v6';
+const APPV='v8';
 if(FRESH)idb().then(d=>{const q=d.transaction('k').objectStore('k').get('main');q.onsuccess=()=>{const r=q.result;if(r&&r.mine&&((r.mine.sales||[]).length||(r.mine.purchases||[]).length||(r.mine.expenses||[]).length||Object.keys(r.stores||{}).length)){DB=r.mine;if(!DB.days)DB.days={};STORES=r.stores||{};MINE=null;try{localStorage.setItem(KEY,JSON.stringify(DB));saveStores()}catch(e){}render();toast('Your saved data was restored ✓')}}}).catch(()=>{});
 if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});
 if('serviceWorker' in navigator&&/^https?:/.test(location.protocol)){
