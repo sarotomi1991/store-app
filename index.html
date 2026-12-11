@@ -170,13 +170,18 @@ const SEED=[
  ['Cold Drinks','Mango Juice',500,'مانجو'],['Cold Drinks','Suntop Juice 0.200',200,'سنتوب'],['Cold Drinks','Suntop Juice 0.250',250,'سنتوب'],['Cold Drinks','Red Bull',1100,'ريد بول'],['Cold Drinks','Pepsi',300,'مشروبات غازية'],['Cold Drinks','Kinza',300,'مشروبات غازية'],['Cold Drinks','Mineral Water',100,'مياه معدنية']
 ].map((r,i)=>({id:'p'+(i+1),cat:r[0],name:r[1],price:r[2],ar:r[3],active:true}));
 
-const seed=()=>({v:1,shop:{name:'Yummy Corn',staff:'',pin:''},products:SEED.map(p=>({...p})),sales:[],expenses:[],purchases:[],days:{},lastBackup:null});
+const seed=()=>({v:1,shop:{name:'Yummy Corn',staff:'',pin:''},products:SEED.map(p=>({...p})),sales:[],expenses:[],purchases:[],handovers:[],days:{},lastBackup:null});
 let tmem=null,storageOK=true;
 function load(){try{const r=localStorage.getItem(KEY);return r?JSON.parse(r):null}catch(e){storageOK=false;return tmem}}
 const SKEY='shopaccounts.stores.v1';let STORES={},MINE=null,CTX=false;
 try{STORES=JSON.parse(localStorage.getItem(SKEY))||{}}catch(e){STORES={}}
 function saveStores(){try{localStorage.setItem(SKEY,JSON.stringify(STORES))}catch(e){storageOK=false}}
-function save(){if(CTX||(typeof UI!=='undefined'&&UI.mgr)){saveStores();return}try{localStorage.setItem(KEY,JSON.stringify(DB))}catch(e){storageOK=false;tmem=DB}}
+/* second safety copy in IndexedDB (survives if the browser clears localStorage) */
+let _mt=null;
+function idb(){return new Promise((res,rej)=>{try{const q=indexedDB.open('shopaccounts-safe',1);q.onupgradeneeded=()=>q.result.createObjectStore('k');q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error)}catch(e){rej(e)}})}
+function mirror(){clearTimeout(_mt);_mt=setTimeout(()=>{idb().then(d=>{const t=d.transaction('k','readwrite');t.objectStore('k').put({mine:MINE||DB,stores:STORES,at:Date.now()},'main')}).catch(()=>{})},800)}
+function save(){if(CTX||(typeof UI!=='undefined'&&UI.mgr)){saveStores();mirror();return}try{localStorage.setItem(KEY,JSON.stringify(DB))}catch(e){storageOK=false;tmem=DB}mirror()}
+const FRESH=!load();
 let DB=load()||seed();
 if(!DB.days)DB.days={};
 const UI={tab:'sell',date:today(),cat:'All',cart:[],pay:'cash',seg:'pur',bm:today().slice(0,7),pl:'u',take:{},part:false,rp:'day',rd:today(),unlocked:false,mgr:null,upd:false,modal:null,cb:null,n:0};
@@ -204,18 +209,21 @@ function itemAgg(sales){
 function staffAgg(sales){const m={};for(const x of sales){const k=x.staff||'(no name)',o=m[k]||(m[k]={name:k,n:0,total:0,cash:0,visa:0,mobile:0});o.n++;o.total+=x.total;o.cash+=x.cash||0;o.visa+=x.visa||0;o.mobile+=x.mobile||0}return Object.values(m).sort((a,b)=>b.total-a.total)}
 function catAgg(items){const m={};for(const i of items){const o=m[i.cat]||(m[i.cat]={cat:i.cat,qty:0,amt:0});o.qty+=i.qty;o.amt+=i.amt}return Object.values(m).sort((a,b)=>b.amt-a.amt)}
 
+const HO=()=>DB.handovers||(DB.handovers=[]);
+const hoLbl=h=>h.how==='transfer'?'🏦 Transfer':'💵 Cash';
 /* cash drawer: opening (auto = previous closing) + cash sales - cash costs = expected; counted overrides closing */
 function drawer(date){
   const cin={},cout={},dates=new Set([date]);
   for(const s of DB.sales)if(!s.void){cin[s.date]=(cin[s.date]||0)+(s.cash||0);dates.add(s.date)}
   for(const e of DB.expenses)if(e.paid==='cash'){cout[e.date]=(cout[e.date]||0)+e.amt;dates.add(e.date)}
   for(const p of DB.purchases)if(p.paid==='cash'){const d=p.payDate||p.date;cout[d]=(cout[d]||0)+p.total;dates.add(d)}
+  const hnd={};for(const h of HO())if(!h.void){hnd[h.date]=(hnd[h.date]||0)+h.amt;dates.add(h.date)}
   for(const k of Object.keys(DB.days))dates.add(k);
   let prev=0,res=null;
   for(const d of [...dates].filter(x=>x<=date).sort()){
-    const rec=DB.days[d]||{},opening=rec.opening!=null?rec.opening:prev,ci=cin[d]||0,co=cout[d]||0,expected=opening+ci-co;
+    const rec=DB.days[d]||{},opening=rec.opening!=null?rec.opening:prev,ci=cin[d]||0,co=cout[d]||0,ho=hnd[d]||0,expected=opening+ci-co-ho;
     const closing=rec.counted!=null?rec.counted:expected;prev=closing;
-    if(d===date)res={opening,auto:rec.opening==null,cashIn:ci,cashOut:co,expected,counted:rec.counted!=null?rec.counted:null,closing,diff:rec.counted!=null?rec.counted-expected:null};
+    if(d===date)res={opening,auto:rec.opening==null,cashIn:ci,cashOut:co,handed:ho,expected,counted:rec.counted!=null?rec.counted:null,closing,diff:rec.counted!=null?rec.counted-expected:null};
   }
   return res;
 }
@@ -367,7 +375,10 @@ function vToday(){
    <div class="row"><span class="l">Opening cash ${dr.auto?'<small>from previous day (auto)</small>':'<small>set manually</small>'}</span><b>${M(dr.opening)}</b><button class="mini" data-act="editOpen">Edit</button></div>
    <div class="row"><span class="l">+ Cash sales</span><b>${M(dr.cashIn)}</b></div>
    <div class="row"><span class="l">− Cash costs <small>paid with employee cash</small></span><b>${M(dr.cashOut)}</b></div>
+   <div class="row"><span class="l">− Given to boss <small>cash handed over or transferred</small></span><b>${M(dr.handed)}</b></div>
+   ${HO().filter(h=>h.date===d&&!h.void).sort((a,b)=>a.ts-b.ts).map(h=>`<div class="row"><span class="l"><small>${hoLbl(h)} · ${hhmm(h.ts)}${h.note?' · '+esc(h.note):''}</small></span><b>${M(h.amt)}</b><button class="mini" data-act="delHo" data-v="${h.id}">✕</button></div>`).join('')}
    <div class="row total"><span class="l">Expected in drawer</span><b>${M(dr.expected)}</b></div>
+   <button class="btn block" data-act="giveBoss" style="margin-top:8px">🤝 Give money to boss</button>
    <label class="f">Counted cash at closing</label><div class="inl"><input id="counted" inputmode="decimal" placeholder="0.000" value="${dr.counted==null?'':M(dr.counted)}"><button class="btn primary" data-act="saveCount">Save</button></div>
    <div style="margin-top:8px">${diff}</div></div>
   <div class="actions"><button class="btn primary" data-act="shareDay" style="grid-column:1/-1">📄 Preview &amp; send PDF (WhatsApp)</button><button class="btn" data-act="shareDayData">📦 Send data file (for manager)</button><button class="btn" data-act="waDay">💬 Text summary only</button></div>
@@ -506,7 +517,7 @@ function reportModel(p,d){
   const bills=sum(s.ex.filter(e=>e.monthly),'amt');if(bills)kv.splice(5,0,['  of which monthly bills',M(bills)]);
   blocks.push({type:'kv',head:'Summary',rows:kv});
   {const c=custStats(s),cr=[['Customers (each sale = one customer)',String(c.n)],['Items bought',String(c.items)],['Average items per customer',f1(c.avgItems)],['Average spend per customer',M(c.avgSpend)],['Largest purchase',M(c.max)]];if(p!=='day')cr.push(['Average customers per day',f1(c.perDay)+' ('+c.days+' days with sales)']);blocks.push({type:'kv',head:'Customers',rows:cr})}
-  if(dr)blocks.push({type:'kv',head:'Cash drawer',rows:[['Opening cash',M(dr.opening)],['+ Cash sales',M(dr.cashIn)],['- Cash costs',M(dr.cashOut)],['Expected in drawer',M(dr.expected)],['Counted cash',dr.counted==null?'not counted':M(dr.counted)],['Difference',dr.diff==null?'-':(dr.diff>0?'+':'')+M(dr.diff)]]});
+  if(dr)blocks.push({type:'kv',head:'Cash drawer',rows:[['Opening cash',M(dr.opening)],['+ Cash sales',M(dr.cashIn)],['- Cash costs',M(dr.cashOut)],...(dr.handed?[['- Given to boss',M(dr.handed)]]:[]),['Expected in drawer',M(dr.expected)],['Counted cash',dr.counted==null?'not counted':M(dr.counted)],['Difference',dr.diff==null?'-':(dr.diff>0?'+':'')+M(dr.diff)]]});
   const items=itemAgg(s.sales),sa=staffAgg(s.sales);
   if(sa.length)blocks.push({type:'table',head:'By staff',cols:[{h:'Staff',w:.3},{h:'Sales',w:.1,a:'r'},{h:'Total',w:.15,a:'r'},{h:'Cash',w:.15,a:'r'},{h:'Visa',w:.15,a:'r'},{h:'Mobile',w:.15,a:'r'}],rows:sa.map(x=>[x.name,String(x.n),M(x.total),M(x.cash),M(x.visa),M(x.mobile)]),total:['Total',String(s.orders),M(s.total),M(s.cash),M(s.visa),M(s.mobile)]});
   if(p!=='day'){
@@ -532,7 +543,7 @@ function reportText(p,d){
   const m=reportModel(p,d),s=m.s,t=[];
   t.push(`*${DB.shop.name}* — ${{day:'Daily',week:'Weekly',month:'Monthly',year:'Yearly'}[p]} report`,labelP(p,d),'');
   t.push(`Total sales: *${M(s.total)} ${CUR}*`,`Customers: ${s.orders} · items ${custStats(s).items} · avg spend ${M(custStats(s).avgSpend)}`,`  Cash: ${M(s.cash)}`,`  Visa: ${M(s.visa)}`,`  Mobile/transfer: ${M(s.mobile)}`,`Expenses: ${M(s.exp)}`,`Purchases: ${M(s.pur)}`,`Net: *${M(s.net)} ${CUR}*`);
-  if(m.dr)t.push('',`Drawer: opening ${M(m.dr.opening)} → expected ${M(m.dr.expected)}`+(m.dr.counted!=null?`, counted ${M(m.dr.counted)} (${m.dr.diff===0?'matches':(m.dr.diff>0?'over ':'short ')+M(Math.abs(m.dr.diff))})`:''));
+  if(m.dr)t.push('',`Drawer: opening ${M(m.dr.opening)}`+(m.dr.handed?`, given to boss ${M(m.dr.handed)}`:'')+` → expected ${M(m.dr.expected)}`+(m.dr.counted!=null?`, counted ${M(m.dr.counted)} (${m.dr.diff===0?'matches':(m.dr.diff>0?'over ':'short ')+M(Math.abs(m.dr.diff))})`:''));
   if(s.voided.length)t.push(`Voided: ${s.voided.length} sale(s), ${M(sum(s.voided,'total'))}`);
   if(DB.shop.staff)t.push('',`By: ${DB.shop.staff}`);
   return t.join('\n');
@@ -604,8 +615,8 @@ function waText(t){window.open('https://wa.me/?text='+encodeURIComponent(t),'_bl
 
 /* ================= export / import ================= */
 function exportObj(day){
-  if(day)return{app:'shopaccounts',v:1,exported:Date.now(),scope:day,shop:{name:DB.shop.name},sales:DB.sales.filter(x=>x.date===day),expenses:DB.expenses.filter(x=>x.date===day),purchases:DB.purchases.filter(x=>x.date===day||(x.mod&&x.mod>Date.now()-7*864e5)),days:DB.days[day]?{[day]:DB.days[day]}:{}};
-  return{app:'shopaccounts',v:1,exported:Date.now(),shop:DB.shop,products:DB.products,sales:DB.sales,expenses:DB.expenses,purchases:DB.purchases,days:DB.days};
+  if(day)return{app:'shopaccounts',v:1,exported:Date.now(),scope:day,shop:{name:DB.shop.name},sales:DB.sales.filter(x=>x.date===day),expenses:DB.expenses.filter(x=>x.date===day),purchases:DB.purchases.filter(x=>x.date===day||(x.mod&&x.mod>Date.now()-7*864e5)),days:DB.days[day]?{[day]:DB.days[day]}:{},handovers:HO().filter(x=>x.date===day||(x.mod&&x.mod>Date.now()-7*864e5))};
+  return{app:'shopaccounts',v:1,exported:Date.now(),shop:DB.shop,products:DB.products,sales:DB.sales,expenses:DB.expenses,purchases:DB.purchases,days:DB.days,handovers:HO()};
 }
 const isStr=x=>typeof x==='string',isNum=x=>typeof x==='number'&&isFinite(x),isDate=x=>isStr(x)&&/^\d{4}-\d{2}-\d{2}$/.test(x);
 function mergeData(o){
@@ -624,6 +635,9 @@ function mergeData(o){
     else if(x.paid==='pending'&&(p.paid==='cash'||p.paid==='other')){x.paid=p.paid;if(isDate(p.payDate))x.payDate=p.payDate}}
   for(const p of (o.purchases||[]))if(isStr(p.id)&&isDate(p.date)&&isNum(p.total)&&isNum(p.qty)&&p.qty>0&&isStr(p.item)&&!have(DB.purchases,p.id)){DB.purchases.push({id:p.id,ts:isNum(p.ts)?p.ts:Date.now(),date:p.date,item:p.item,qty:p.qty,unit:isStr(p.unit)?p.unit:'pcs',total:p.total,paid:p.paid==='other'?'other':p.paid==='pending'?'pending':'cash',payDate:isDate(p.payDate)?p.payDate:undefined,staff:isStr(p.staff)?p.staff:'',mod:isNum(p.mod)?p.mod:undefined});r.purchases++}
   for(const p of (o.products||[]))if(isStr(p.id)&&isStr(p.name)&&isNum(p.price)&&isStr(p.cat)&&!have(DB.products,p.id)){DB.products.push({id:p.id,name:p.name,ar:isStr(p.ar)?p.ar:'',cat:p.cat,price:p.price,active:p.active!==false});r.products++}
+  for(const h of (o.handovers||[])){if(!isStr(h.id))continue;const x=HO().find(y=>y.id===h.id);
+    if(x){if(h.void&&!x.void)x.void=true}
+    else if(isDate(h.date)&&isNum(h.amt)&&h.amt>0)HO().push({id:h.id,ts:isNum(h.ts)?h.ts:Date.now(),date:h.date,amt:h.amt,how:h.how==='transfer'?'transfer':'cash',note:isStr(h.note)?h.note:'',staff:isStr(h.staff)?h.staff:'',...(h.void?{void:true}:{}),...(isNum(h.mod)?{mod:h.mod}:{})})}
   for(const[k,v]of Object.entries(o.days||{}))if(isDate(k)&&v&&!DB.days[k])DB.days[k]={opening:isNum(v.opening)?v.opening:null,counted:isNum(v.counted)?v.counted:null};
   save();return r;
 }
@@ -683,6 +697,9 @@ function act(a,v,el){
     case'openStore':if(STORES[v]){MINE=DB;DB=STORES[v];UI.mgr=v;UI.tab='ov';UI.date=today();UI.rd=today();render()}break;
     case'closeStore':if(UI.mgr){DB=MINE;MINE=null;UI.mgr=null;UI.tab='settings';UI.date=today();UI.rd=today();render()}break;
     case'delStore':confirmBox('Remove all imported data of “'+v+'” from this phone? The employee still has their own copy.','Remove',()=>{delete STORES[v];saveStores();closeModal();render()},true);break;
+    case'giveBoss':{UI.modal='ho';const dr=drawer(UI.date);openModal(`<h2>Give money to boss</h2><p class="sub">Cash in drawer now (expected): <b>${M(dr.expected)}</b>. This amount leaves the drawer and is saved for ${fmtS(UI.date)}.</p><label class="f">Amount (${CUR})</label><input id="hoa" inputmode="decimal" placeholder="0.000"><label class="f">How?</label><select id="hoh"><option value="cash">💵 Cash handed to boss</option><option value="transfer">🏦 Bank / mobile transfer</option></select><label class="f">Note (optional)</label><input id="hon" placeholder="e.g. end of day"><div style="height:12px"></div><div class="two"><button class="btn" data-act="closeModal">Cancel</button><button class="btn primary" data-act="saveHo">Save</button></div>`);break}
+    case'saveHo':{const amt=P($('#hoa').value);if(!(amt>0))return toast('Enter the amount');HO().push({id:uid(),ts:Date.now(),date:UI.date,amt,how:$('#hoh').value,note:$('#hon').value.trim(),staff:DB.shop.staff||''});save();closeModal();toast('Saved');render();break}
+    case'delHo':confirmBox('Remove this hand-over? The money goes back into the drawer total.','Remove',()=>{const h=HO().find(x=>x.id===v);if(h){h.void=true;h.mod=Date.now()}save();closeModal();render()},true);break;
     case'reloadApp':location.reload();break;
     case'chkUpd':{toast('Checking for updates…');const r=window.SWREG;if(!r){toast('Updates work only in the installed app');break}r.update().then(()=>setTimeout(()=>{if(!window.__rl)toast('You have the latest version ('+APPV+')')},2500)).catch(()=>toast('Could not check. Are you online?'));break}
     case'editPur':purModal(v);break;
@@ -691,7 +708,7 @@ function act(a,v,el){
       if(paid!==p.paid&&p.paid==='pending'&&paid!=='pending')p.payDate=today();
       Object.assign(p,{item,qty,unit:$('#epu').value,total,paid,mod:Date.now()});save();closeModal();toast('Saved');render();break}
     case'demo':loadDemo();break;
-    case'reset':confirmBox('Erase ALL data on this phone? This cannot be undone.','Erase everything',()=>{DB=seed();save();UI.cart=[];closeModal();toast('All data erased');render()},true);break;
+    case'reset':confirmBox('Erase ALL data on this phone? This cannot be undone. Export a backup first!','Erase everything',()=>{if((prompt('Type ERASE to confirm')||'').trim().toUpperCase()!=='ERASE'){toast('Cancelled — nothing was erased');return}DB=seed();save();UI.cart=[];closeModal();toast('All data erased');render()},true);break;
     case'confirmYes':{const f=UI.cb;UI.cb=null;if(f)f();break}
     case'pvSend':if(UI.pv)shareBlob(UI.pv.blob,UI.pv.name,UI.pv.text);break;
     case'closeModal':closeModal();break;
@@ -743,7 +760,8 @@ function loadDemo(){
   DB.days[addDays(t,-20)]={opening:20000,counted:null};save();toast('Sample data loaded');render();
 }
 
-const APPV='v3';
+const APPV='v5';
+if(FRESH)idb().then(d=>{const q=d.transaction('k').objectStore('k').get('main');q.onsuccess=()=>{const r=q.result;if(r&&r.mine&&((r.mine.sales||[]).length||(r.mine.purchases||[]).length||(r.mine.expenses||[]).length||Object.keys(r.stores||{}).length)){DB=r.mine;if(!DB.days)DB.days={};STORES=r.stores||{};MINE=null;try{localStorage.setItem(KEY,JSON.stringify(DB));saveStores()}catch(e){}render();toast('Your saved data was restored ✓')}}}).catch(()=>{});
 if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});
 if('serviceWorker' in navigator&&/^https?:/.test(location.protocol)){
   const had=!!navigator.serviceWorker.controller;
