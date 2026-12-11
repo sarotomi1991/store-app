@@ -136,6 +136,7 @@ svg text{font-family:inherit}
 <div id="modal"></div>
 <div id="toast"></div>
 <input type="file" id="file" accept=".json,application/json" style="display:none">
+<input type="file" id="sfile" accept=".json,application/json" multiple style="display:none">
 
 <script>
 /* ================= basics ================= */
@@ -172,10 +173,13 @@ const SEED=[
 const seed=()=>({v:1,shop:{name:'Yummy Corn',staff:'',pin:''},products:SEED.map(p=>({...p})),sales:[],expenses:[],purchases:[],days:{},lastBackup:null});
 let tmem=null,storageOK=true;
 function load(){try{const r=localStorage.getItem(KEY);return r?JSON.parse(r):null}catch(e){storageOK=false;return tmem}}
-function save(){try{localStorage.setItem(KEY,JSON.stringify(DB))}catch(e){storageOK=false;tmem=DB}}
+const SKEY='shopaccounts.stores.v1';let STORES={},MINE=null,CTX=false;
+try{STORES=JSON.parse(localStorage.getItem(SKEY))||{}}catch(e){STORES={}}
+function saveStores(){try{localStorage.setItem(SKEY,JSON.stringify(STORES))}catch(e){storageOK=false}}
+function save(){if(CTX||(typeof UI!=='undefined'&&UI.mgr)){saveStores();return}try{localStorage.setItem(KEY,JSON.stringify(DB))}catch(e){storageOK=false;tmem=DB}}
 let DB=load()||seed();
 if(!DB.days)DB.days={};
-const UI={tab:'sell',date:today(),cat:'All',cart:[],pay:'cash',seg:'pur',bm:today().slice(0,7),pl:'u',take:{},part:false,rp:'day',rd:today(),unlocked:false,modal:null,cb:null,n:0};
+const UI={tab:'sell',date:today(),cat:'All',cart:[],pay:'cash',seg:'pur',bm:today().slice(0,7),pl:'u',take:{},part:false,rp:'day',rd:today(),unlocked:false,mgr:null,upd:false,modal:null,cb:null,n:0};
 
 const allCats=()=>[...new Set(DB.products.map(p=>p.cat))];
 const activeCats=()=>[...new Set(DB.products.filter(p=>p.active!==false).map(p=>p.cat))];
@@ -253,18 +257,46 @@ const payPill=s=>{const p=payOf(s);return `<span class="pill ${p}">${PAYL[p]}</s
 const table=(cols,rows,foot)=>`<table class="t"><tr>${cols.map(c=>`<th class="${c.r?'r':''}">${esc(c.h)}</th>`).join('')}</tr>${rows.map(r=>`<tr>${r.map((v,i)=>`<td class="${cols[i].r?'r':''}">${v}</td>`).join('')}</tr>`).join('')}${foot?`<tr>${foot.map((v,i)=>`<td class="${cols[i].r?'r':''}"><b>${v}</b></td>`).join('')}</tr>`:''}</table>`;
 
 /* ================= views ================= */
+const NAV_M=[['ov','📈','Overview'],['reports','📊','Reports'],['today','📋','Today'],['back','↩️','Back']];
 const NAV=[['sell','🛒','Sell'],['today','📋','Today'],['costs','💸','Costs'],['reports','📊','Reports'],['settings','⚙️','Settings']];
 
 function render(){
   const ch=document.querySelector('.chips'),sl=ch?ch.scrollLeft:0,sy=window.scrollY,same=UI.lastTab===UI.tab;
   let html;
   if((UI.tab==='reports'||UI.tab==='settings')&&DB.shop.pin&&!UI.unlocked)html=vLock();
-  else html=({sell:vSell,today:vToday,costs:vCosts,reports:vReports,settings:vSettings})[UI.tab]();
+  else{if(UI.mgr&&!NAV_M.some(n=>n[0]===UI.tab))UI.tab='ov';html=({sell:vSell,today:vToday,costs:vCosts,reports:vReports,settings:vSettings,ov:vOverview})[UI.tab]()}
+  if(UI.upd)html=`<div class="banner" style="background:#e6f7e9;border-color:#8fd19e;color:#17602b">✅ A new version is ready. <button class="mini" data-act="reloadApp">Update now</button></div>`+html;
+  if(UI.mgr)html=`<div class="banner" style="background:#e8f1ff;border-color:#9bbcf0;color:#17428a">🏬 Viewing store: <b>${esc(UI.mgr)}</b> (imported data)</div>`+html;
   $('#main').innerHTML=html;
-  $('#nav').innerHTML=NAV.map(n=>`<button class="${UI.tab===n[0]?'on':''}" data-act="tab" data-v="${n[0]}"><span>${n[1]}</span>${n[2]}</button>`).join('');
+  $('#nav').innerHTML=(UI.mgr?NAV_M:NAV).map(n=>`<button class="${UI.tab===n[0]?'on':''}" data-act="${n[0]==='back'?'closeStore':'tab'}" data-v="${n[0]}"><span>${n[1]}</span>${n[2]}</button>`).join('');
   drawCartBar();
   const c2=document.querySelector('.chips');if(c2)c2.scrollLeft=sl;
   window.scrollTo(0,same?sy:0);UI.lastTab=UI.tab;
+}
+function allDates(){return [...new Set([...DB.sales.map(x=>x.date),...DB.expenses.filter(e=>!e.monthly).map(x=>x.date),...DB.purchases.map(x=>x.date)])].sort()}
+function vOverview(){
+  const s=summarize('0000-01-01','9999-12-31'),cs=custStats(s),ds=allDates(),last=ds[ds.length-1]||today(),dr=drawer(last);
+  const owed=DB.purchases.filter(p=>p.paid==='pending'),items=itemAgg(s.sales);
+  const rows=[['Today',...rangeOf('day',today())],['This week',...rangeOf('week',today())],['This month',...rangeOf('month',today())],['This year',...rangeOf('year',today())]].map(r=>{const x=summarize(r[1],r[2]);return[r[0],M(x.total),M(x.exp+x.pur),M(x.net)]});
+  return `<div class="top"><div><h1>${esc(DB.shop.name)}</h1><div class="sub">${ds.length?`Data from ${fmtD(ds[0])} to ${fmtD(last)} · ${cs.days} sales day${cs.days===1?'':'s'}`:'No data yet'}</div></div></div>
+  <div class="stats"><div class="stat big"><span>Total sales (all time)</span><b>${M(s.total)} ${CUR}</b></div><div class="stat"><span>💵 Cash</span><b>${M(s.cash)}</b></div><div class="stat"><span>💳 Visa</span><b>${M(s.visa)}</b></div><div class="stat"><span>📱 Mobile</span><b>${M(s.mobile)}</b></div>
+   <div class="stat"><span>Customers</span><b>${s.orders}</b></div><div class="stat"><span>Items sold</span><b>${cs.items}</b></div><div class="stat"><span>Avg spend</span><b>${M(cs.avgSpend)}</b></div>
+   <div class="stat"><span>Expenses</span><b>${M(s.exp)}</b></div><div class="stat"><span>Purchases</span><b>${M(s.pur)}</b></div><div class="stat ${s.net>=0?'pos':'neg'}"><span>Net</span><b>${M(s.net)}</b></div></div>
+  <div class="card"><h3>Cash &amp; owed</h3><div class="row"><span class="l">Cash in drawer <small>as of ${fmtD(last)}${dr&&dr.counted!=null?' (counted)':' (expected)'}</small></span><b>${M(dr?dr.closing:0)}</b></div><div class="row"><span class="l">Unpaid purchases <small>we still owe</small></span><b>${M(sum(owed,'total'))}</b></div></div>
+  <div class="card"><h3>Periods</h3>${table([{h:'Period'},{h:'Sales',r:1},{h:'Costs',r:1},{h:'Net',r:1}],rows)}<div class="note">For any other day, week, month or year, open the Reports tab.</div></div>
+  <div class="card"><h3>Top products (all time)</h3>${items.length?table([{h:'Item'},{h:'Qty',r:1},{h:CUR,r:1}],items.slice(0,15).map(i=>[esc(i.name),i.qty,M(i.amt)])):'<div class="empty">No sales yet</div>'}</div>`;
+}
+function importIntoStore(name,o){
+  const key=Object.keys(STORES).find(k=>k.toLowerCase()===name.toLowerCase())||name,keep=DB;
+  if(!STORES[key])STORES[key]={v:1,shop:{name:key,staff:'',pin:''},products:[],sales:[],expenses:[],purchases:[],days:{},lastBackup:null};
+  DB=STORES[key];CTX=true;let r;try{r=mergeData(o)}finally{CTX=false;DB=keep}
+  r.store=key;return r;
+}
+function vStoresCard(){
+  const names=Object.keys(STORES).sort();
+  return `<div class="card"><h3>🏬 Stores (manager)</h3><p class="sub" style="margin-top:0">Import each store’s data file here. Every store is kept separate, with its own totals, reports and cash. The same file can be imported again safely.</p>
+  ${names.map(n=>{const d=STORES[n],t=d.sales.filter(x=>!x.void).reduce((a,x)=>a+x.total,0);return `<div class="row"><span class="l"><b>${esc(n)}</b><small>${d.sales.length} sales · ${M(t)} ${CUR}</small></span><button class="mini" data-act="openStore" data-v="${esc(n)}">Open</button><button class="mini" data-act="delStore" data-v="${esc(n)}">✕</button></div>`}).join('')||'<div class="empty">No stores yet</div>'}
+  <div style="height:10px"></div><button class="btn primary block" data-act="importStore">⬆ Import store data file(s)</button></div>`;
 }
 function vLock(){return `<div class="card" style="margin-top:40px"><h2>🔒 Manager area</h2><p class="sub">Enter the manager PIN to open ${UI.tab==='reports'?'Reports':'Settings'}.</p><input id="pinIn" type="password" inputmode="numeric" placeholder="PIN" autocomplete="off"><div style="height:10px"></div><button class="btn primary big" data-act="unlock">Unlock</button></div>`}
 
@@ -334,14 +366,14 @@ function vToday(){
   <div class="card"><h3>Cash drawer</h3>
    <div class="row"><span class="l">Opening cash ${dr.auto?'<small>from previous day (auto)</small>':'<small>set manually</small>'}</span><b>${M(dr.opening)}</b><button class="mini" data-act="editOpen">Edit</button></div>
    <div class="row"><span class="l">+ Cash sales</span><b>${M(dr.cashIn)}</b></div>
-   <div class="row"><span class="l">− Cash costs <small>expenses &amp; purchases paid from drawer</small></span><b>${M(dr.cashOut)}</b></div>
+   <div class="row"><span class="l">− Cash costs <small>paid with employee cash</small></span><b>${M(dr.cashOut)}</b></div>
    <div class="row total"><span class="l">Expected in drawer</span><b>${M(dr.expected)}</b></div>
    <label class="f">Counted cash at closing</label><div class="inl"><input id="counted" inputmode="decimal" placeholder="0.000" value="${dr.counted==null?'':M(dr.counted)}"><button class="btn primary" data-act="saveCount">Save</button></div>
    <div style="margin-top:8px">${diff}</div></div>
   <div class="actions"><button class="btn primary" data-act="shareDay" style="grid-column:1/-1">📄 Preview &amp; send PDF (WhatsApp)</button><button class="btn" data-act="shareDayData">📦 Send data file (for manager)</button><button class="btn" data-act="waDay">💬 Text summary only</button></div>
   <div class="card"><h3>Items sold</h3>${items.length?table([{h:'Item'},{h:'Qty',r:1},{h:CUR,r:1}],items.map(i=>[esc(i.name),i.qty,M(i.amt)]),['Total',sum(items,'qty'),M(s.total)]):'<div class="empty">No sales yet</div>'}</div>
   <div class="card"><h3>Customers list</h3>${list.length?list.map((x,i)=>`<div class="row ${x.void?'void':''}"><span class="l"><b>#${i+1}</b> · ${hhmm(x.ts)} · ${x.items.reduce((a,b)=>a+b.qty,0)} item${x.items.reduce((a,b)=>a+b.qty,0)===1?'':'s'}${x.staff?' · '+esc(x.staff):''}<small>${x.items.map(it=>it.qty+'× '+esc(it.name)).join(', ')}</small></span><span style="text-align:right"><b>${M(x.total)}</b><br>${payPill(x)}</span><button class="mini" data-act="${x.void?'restore':'void'}" data-v="${x.id}">${x.void?'Restore':'Void'}</button></div>`).join(''):'<div class="empty">No sales on this day</div>'}</div>
-  <div class="card"><h3>Costs this day</h3><div class="row"><span class="l">Expenses</span><b>${M(s.exp)}</b></div><div class="row"><span class="l">Stock purchases</span><b>${M(s.pur)}</b></div><div class="row total"><span class="l">Net (sales − costs)</span><b>${M(s.net)}</b></div></div>`;
+  <div class="card"><h3>Costs this day</h3><div class="row"><span class="l">Expenses</span><b>${M(s.exp)}</b></div><div class="row"><span class="l">Stock purchases</span><b>${M(s.pur)}</b></div>${payRows(s.pu)}<div class="row total"><span class="l">Net (sales − costs)</span><b>${M(s.net)}</b></div></div>`;
 }
 
 /* ---- Costs ---- */
@@ -354,11 +386,15 @@ function vCosts(){
   const seg=`<div class="seg"><button class="${isP?'on':''}" data-act="seg" data-v="pur">🛒 Purchases (daily)</button><button class="${!isP?'on':''}" data-act="seg" data-v="bill">🧾 Monthly bills</button></div>`;
   return isP?vPur(seg):vBill(seg);
 }
-const payLbl=p=>p.paid==='pending'?'⏳ Pending':(p.paid==='cash'?'Cash drawer':'Other')+(p.payDate&&p.payDate!==p.date?' · paid '+fmtS(p.payDate):'');
+const payBreak=pu=>{const o={cash:0,other:0,pend:0};for(const p of pu){if(p.paid==='pending')o.pend+=p.total;else if(p.paid==='cash')o.cash+=p.total;else o.other+=p.total}return o};
+const payRows=pu=>{const b=payBreak(pu);return [[b.cash,'paid with employee cash'],[b.other,'paid from company account'],[b.pend,'not paid yet']].filter(x=>x[0]).map(x=>`<div class="row"><span class="l"><small>${x[1]}</small></span><b>${M(x[0])}</b></div>`).join('')};
+function purModal(id){const p=DB.purchases.find(x=>x.id===id);if(!p)return;UI.modal='pur';
+  openModal(`<h2>Edit purchase</h2><label class="f">Item</label><input id="epi" value="${esc(p.item)}"><div class="two"><div><label class="f">Quantity</label><input id="epq" inputmode="decimal" value="${p.qty}"></div><div><label class="f">Unit</label><select id="epu">${[...new Set([...UNITS,p.unit])].map(u=>`<option ${u===p.unit?'selected':''}>${esc(u)}</option>`).join('')}</select></div></div><label class="f">Total (${CUR})</label><input id="ept" inputmode="decimal" value="${M(p.total)}"><label class="f">Who paid?</label><select id="epp"><option value="cash" ${p.paid==='cash'?'selected':''}>Employee cash (from the drawer)</option><option value="other" ${p.paid==='other'?'selected':''}>Company account (business card / bank)</option><option value="pending" ${p.paid==='pending'?'selected':''}>Not paid yet (pay later)</option></select><div style="height:12px"></div><div class="two"><button class="btn" data-act="closeModal">Cancel</button><button class="btn primary" data-act="purSave" data-v="${esc(id)}">Save</button></div>`)}
+const payLbl=p=>p.paid==='pending'?'⏳ Not paid yet':(p.paid==='cash'?'Employee cash':'Company account')+(p.payDate&&p.payDate!==p.date?' · paid '+fmtS(p.payDate):'');
 function unpaidCard(){
   const L=DB.purchases.filter(p=>p.paid==='pending').sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:a.ts-b.ts);
   if(!L.length)return '';
-  return `<div class="card" style="border:2px solid #f59e0b"><h3>⏳ Unpaid purchases (we owe)</h3>${L.map(p=>`<div class="row"><span class="l">${esc(p.item)}<small>${fmtS(p.date)} · ${p.qty} ${esc(p.unit)}</small></span><b>${M(p.total)}</b></div><div class="row" style="gap:6px"><button class="btn block" data-act="payPur" data-v="${p.id}" data-m="cash">Paid from cash drawer</button><button class="btn block" data-act="payPur" data-v="${p.id}" data-m="other">Paid by card/bank</button></div>`).join('')}<div class="row total"><span class="l">Total owed</span><b>${M(sum(L,'total'))}</b></div><div class="note">Pending items already count as a cost on the day you bought them. The cash drawer is only reduced when you mark them paid.</div></div>`;
+  return `<div class="card" style="border:2px solid #f59e0b"><h3>⏳ Unpaid purchases (we owe)</h3>${L.map(p=>`<div class="row"><span class="l">${esc(p.item)}<small>${fmtS(p.date)} · ${p.qty} ${esc(p.unit)}</small></span><b>${M(p.total)}</b></div><div class="row" style="gap:6px"><button class="btn block" data-act="payPur" data-v="${p.id}" data-m="cash">Paid with employee cash</button><button class="btn block" data-act="payPur" data-v="${p.id}" data-m="other">Paid from company account</button></div>`).join('')}<div class="row total"><span class="l">Total owed</span><b>${M(sum(L,'total'))}</b></div><div class="note">Pending items already count as a cost on the day you bought them. The cash drawer is only reduced when you mark them paid.</div></div>`;
 }
 function vPur(seg){
   const d=UI.date,s=summarize(d,d),lb=lastBuys(),hist=[...new Set([...Object.keys(lb),...PUR_DEF])].sort();
@@ -371,9 +407,9 @@ function vPur(seg){
   <div class="two"><div><label class="f">Quantity</label><input id="pq" inputmode="decimal" placeholder="1"></div><div><label class="f">Unit</label><select id="pu">${UNITS.map(u=>`<option>${u}</option>`).join('')}</select></div></div>
   <div class="two"><div><label class="f">Price each (${CUR})</label><input id="pup" inputmode="decimal" placeholder="0.000"></div><div><label class="f">Total (${CUR})</label><input id="pt" inputmode="decimal" placeholder="0.000"></div></div>
   <div class="note">Type the price each <i>or</i> the total — the other one is calculated.</div>
-  <label class="f">Paid from</label><select id="pp"><option value="cash">Cash drawer</option><option value="other">Other (card/bank)</option><option value="pending">Pending — pay later</option></select>
+  <label class="f">Who paid?</label><select id="pp"><option value="">Choose…</option><option value="cash">Employee cash (from the drawer)</option><option value="other">Company account (business card / bank)</option><option value="pending">Not paid yet (pay later)</option></select>
   <div style="height:12px"></div><button class="btn primary block" data-act="addPur">Add purchase</button></div>
-  <div class="card"><h3>Purchases · ${fmtS(d)}</h3>${s.pu.length?s.pu.sort((a,b)=>a.ts-b.ts).map(p=>`<div class="row"><span class="l">${esc(p.item)}<small>${p.qty} ${esc(p.unit)} × ${M(p.total/p.qty)} · ${payLbl(p)}</small></span><b>${M(p.total)}</b><button class="mini" data-act="delPur" data-v="${p.id}">✕</button></div>`).join('')+`<div class="row total"><span class="l">Total</span><b>${M(s.pur)}</b></div>`:'<div class="empty">No purchases on this day</div>'}</div>
+  <div class="card"><h3>Purchases · ${fmtS(d)}</h3>${s.pu.length?s.pu.sort((a,b)=>a.ts-b.ts).map(p=>`<div class="row"><span class="l">${esc(p.item)}<small>${p.qty} ${esc(p.unit)} × ${M(p.total/p.qty)} · ${payLbl(p)}</small></span><b>${M(p.total)}</b><button class="mini" data-act="editPur" data-v="${p.id}">✎</button><button class="mini" data-act="delPur" data-v="${p.id}">✕</button></div>`).join('')+`<div class="row total"><span class="l">Total</span><b>${M(s.pur)}</b></div>`:'<div class="empty">No purchases on this day</div>'}</div>
   ${s.ex.filter(e=>!e.monthly).length?`<div class="card"><h3>Other expenses · ${fmtS(d)}</h3>${s.ex.filter(e=>!e.monthly).map(e=>`<div class="row"><span class="l">${esc(e.desc)}<small>${e.paid==='cash'?'Cash drawer':'Other'}</small></span><b>${M(e.amt)}</b><button class="mini" data-act="delExp" data-v="${e.id}">✕</button></div>`).join('')}<div class="note">Entered with an older version. Delete it here, or re-enter it as a purchase.</div></div>`:''}
   ${Object.keys(lb).length?`<div class="card"><h3>Latest buying prices</h3>${Object.entries(lb).sort((a,b)=>b[1].ts-a[1].ts).slice(0,12).map(([k,v])=>`<div class="row"><span class="l">${esc(k)}<small>${fmtS(v.date)}</small></span><b>${M(v.u)} / ${esc(v.unit)}</b></div>`).join('')}</div>`:''}`;
 }
@@ -396,6 +432,7 @@ function addBill(){
 }
 function addPur(){
   const item=$('#pi').value.trim(),qty=parseFloat(($('#pq').value||'1').replace(',','.')),total=P($('#pt').value);
+  if(!$('#pp').value)return toast('Choose who paid');
   if(!item)return toast('Write the item name');if(!(qty>0))return toast('Enter a quantity');if(!(total>0))return toast('Enter the price or total');
   DB.purchases.push({id:uid(),ts:Date.now(),date:UI.date,item,qty,unit:$('#pu').value,total,paid:$('#pp').value,staff:DB.shop.staff||''});save();toast('Added: '+item);render();
 }
@@ -419,6 +456,7 @@ function vReports(){
   <div class="stats"><div class="stat big"><span>Total sales</span><b>${M(s.total)} ${CUR}</b></div><div class="stat"><span>💵 Cash</span><b>${M(s.cash)}</b></div><div class="stat"><span>💳 Visa</span><b>${M(s.visa)}</b></div><div class="stat"><span>📱 Mobile</span><b>${M(s.mobile)}</b></div><div class="stat"><span>Customers</span><b>${s.orders}</b></div>
    <div class="stat"><span>Expenses</span><b>${M(s.exp)}</b></div><div class="stat"><span>Purchases</span><b>${M(s.pur)}</b></div><div class="stat ${s.net>=0?'pos':'neg'}" style="grid-column:1/-1"><span>Net</span><b>${M(s.net)}</b></div></div>
   <div class="note">Net = sales − expenses − stock purchases (cash basis: stock counts when you buy it).${s.voided.length?` Excluded: ${s.voided.length} voided sale(s), ${M(sum(s.voided,'total'))} ${CUR}.`:''}</div>
+  ${s.pu.length?`<div class="card"><h3>Purchases: who paid</h3>${payRows(s.pu)}</div>`:''}
   ${custCard(s,p!=='day')}
   <div class="actions"><button class="btn primary" data-act="shareRep">📄 Preview &amp; send PDF</button><button class="btn" data-act="waRep">💬 Text summary only</button></div>
   ${sa.length?`<div class="card"><h3>By staff</h3>${table([{h:'Staff'},{h:'Sales',r:1},{h:CUR,r:1}],sa.map(x=>[esc(x.name),x.n,M(x.total)]),['Total',s.orders,M(s.total)])}</div>`:''}
@@ -443,11 +481,13 @@ function vSettings(){
   ${storageOK?'':'<div class="banner">⚠️ This browser is blocking storage — data will be lost when the app closes.</div>'}
   <div class="card"><h3>Shop</h3><label class="f">Shop name</label><input id="sName" value="${esc(DB.shop.name)}"><label class="f">Staff name (this phone)</label><input id="sStaff" value="${esc(DB.shop.staff)}" placeholder="e.g. Ahmed"><label class="f">Manager PIN (locks Reports &amp; Settings)</label><input id="sPin" type="password" inputmode="numeric" value="${esc(DB.shop.pin)}" placeholder="leave empty for no PIN" autocomplete="off"><div class="note">The PIN is basic protection against casual access, not strong security.</div><button class="btn primary block" data-act="saveSet">Save settings</button></div>
   <div class="card"><h3>Products &amp; prices</h3>${cats.map(c=>`<div class="sub" style="margin:10px 0 2px;font-weight:700">${esc(c)}</div>${DB.products.filter(p=>p.cat===c).map(p=>`<button class="row" style="width:100%;text-align:left;${p.active===false?'opacity:.45':''}" data-act="prodEdit" data-v="${esc(p.id)}"><span class="l">${esc(p.name)}${p.active===false?' <small>(hidden)</small>':''}</span><b>${M(p.price)}</b><span>✎</span></button>`).join('')}`).join('')}<div style="height:10px"></div><button class="btn block" data-act="prodEdit" data-v="new">＋ Add product</button></div>
+  ${vStoresCard()}
   <div class="card"><h3>Data</h3><p class="sub" style="margin-top:0">All data lives on this phone. Employees send the PDF + day data file to the group; the manager imports the data file here to merge it.</p>
    <div class="actions"><button class="btn" data-act="export">⬇ Export backup</button><button class="btn" data-act="import">⬆ Import / merge file</button></div>
    <div class="sub">Last backup: ${DB.lastBackup?new Date(DB.lastBackup).toLocaleString():'never'}</div></div>
+  <div class="card"><h3>App updates</h3><p class="sub" style="margin-top:0">New versions install by themselves. Your sales and purchases stay on the phone. Never delete the app.</p><button class="btn block" data-act="chkUpd">🔄 Check for updates</button></div>
   <div class="card"><h3>Danger zone</h3>${noSales?'<button class="btn block" data-act="demo" style="margin-bottom:8px">Load sample data (to try the app)</button>':''}<button class="btn danger block" data-act="reset">Erase all data</button></div>
-  <div class="note" style="text-align:center">Shop Accounts v1 · amounts in ${CUR} (3 decimals)</div>`;
+  <div class="note" style="text-align:center">Shop Accounts ${APPV} · amounts in ${CUR} (3 decimals)</div>`;
 }
 function prodModal(id){
   const p=id==='new'?{id:'',name:'',ar:'',cat:UI.cat!=='All'?UI.cat:(allCats()[0]||''),price:0,active:true}:DB.products.find(x=>x.id===id);if(!p)return;
@@ -461,7 +501,7 @@ function reportModel(p,d){
   const title={day:'Daily Sales Report',week:'Weekly Sales Report',month:'Monthly Sales Report',year:'Yearly Sales Report'}[p];
   const lines=[labelP(p,d)];if(DB.shop.staff)lines.push('Prepared by: '+DB.shop.staff);
   blocks.push({type:'title',text:DB.shop.name,sub:title,lines});
-  const kv=[['Total sales',M(s.total)+' '+CUR],['  Cash sales',M(s.cash)],['  Visa sales',M(s.visa)],['  Mobile / transfer sales',M(s.mobile)],['Expenses',M(s.exp)],['Stock purchases',M(s.pur)],...(sum(s.pu.filter(x=>x.paid==='pending'),'total')?[['  of which still unpaid',M(sum(s.pu.filter(x=>x.paid==='pending'),'total'))]]:[]),['Net (sales - costs)',M(s.net)+' '+CUR]];
+  const kv=[['Total sales',M(s.total)+' '+CUR],['  Cash sales',M(s.cash)],['  Visa sales',M(s.visa)],['  Mobile / transfer sales',M(s.mobile)],['Expenses',M(s.exp)],['Stock purchases',M(s.pur)],...(()=>{const b=payBreak(s.pu);return [[b.cash,'  paid with employee cash'],[b.other,'  paid from company account'],[b.pend,'  not paid yet']].filter(x=>x[0]).map(x=>[x[1],M(x[0])])})(),['Net (sales - costs)',M(s.net)+' '+CUR]];
   if(s.voided.length)kv.push(['Voided sales (excluded)',s.voided.length+' / '+M(sum(s.voided,'total'))]);
   const bills=sum(s.ex.filter(e=>e.monthly),'amt');if(bills)kv.splice(5,0,['  of which monthly bills',M(bills)]);
   blocks.push({type:'kv',head:'Summary',rows:kv});
@@ -476,8 +516,8 @@ function reportModel(p,d){
   blocks.push({type:'table',head:p==='day'?'Items sold':'Top products',cols:[{h:'Item',w:.6},{h:'Qty',w:.15,a:'r'},{h:'Amount',w:.25,a:'r'}],rows:items.slice(0,p==='day'?999:25).map(i=>[i.name,String(i.qty),M(i.amt)]),total:['Total',String(sum(items,'qty')),M(s.total)]});
   if(p!=='day'){const c=catAgg(items);blocks.push({type:'table',head:'By category',cols:[{h:'Category',w:.6},{h:'Qty',w:.15,a:'r'},{h:'Amount',w:.25,a:'r'}],rows:c.map(x=>[x.cat,String(x.qty),M(x.amt)])})}
   if(p==='day'){
-    blocks.push({type:'table',head:'Expenses',cols:[{h:'Description',w:.55},{h:'Paid from',w:.2},{h:'Amount',w:.25,a:'r'}],rows:s.ex.map(e=>[e.desc,e.paid==='cash'?'Cash drawer':'Other',M(e.amt)]),total:['Total','',M(s.exp)]});
-    blocks.push({type:'table',head:'Stock purchases',cols:[{h:'Item',w:.4},{h:'Qty',w:.2},{h:'Unit price',w:.18,a:'r'},{h:'Total',w:.22,a:'r'}],rows:s.pu.map(x=>[x.item,x.qty+' '+x.unit,M(x.total/x.qty),M(x.total)]),total:['Total','','',M(s.pur)]});
+    blocks.push({type:'table',head:'Expenses',cols:[{h:'Description',w:.55},{h:'Paid from',w:.2},{h:'Amount',w:.25,a:'r'}],rows:s.ex.map(e=>[e.desc,e.paid==='cash'?'Employee cash':'Company acct',M(e.amt)]),total:['Total','',M(s.exp)]});
+    blocks.push({type:'table',head:'Stock purchases',cols:[{h:'Item',w:.3},{h:'Qty',w:.16},{h:'Unit price',w:.15,a:'r'},{h:'Paid by',w:.2},{h:'Total',w:.19,a:'r'}],rows:s.pu.map(x=>[x.item,x.qty+' '+x.unit,M(x.total/x.qty),x.paid==='pending'?'Not paid yet':x.paid==='cash'?'Employee cash':'Company acct',M(x.total)]),total:['Total','','','',M(s.pur)]});
     const all=DB.sales.filter(x=>x.date===d).sort((x,y)=>x.ts-y.ts);
     blocks.push({type:'table',head:'All sales',cols:[{h:'#',w:.07},{h:'Time',w:.1},{h:'Items',w:.5},{h:'Pay',w:.12},{h:'Total',w:.21,a:'r'}],rows:all.map((x,i)=>[String(i+1),hhmm(x.ts),(x.void?'[VOID] ':'')+x.items.map(it=>it.qty+'x '+it.name).join(', '),PAYL[payOf(x)],M(x.total)])});
   }else{
@@ -564,7 +604,7 @@ function waText(t){window.open('https://wa.me/?text='+encodeURIComponent(t),'_bl
 
 /* ================= export / import ================= */
 function exportObj(day){
-  if(day)return{app:'shopaccounts',v:1,exported:Date.now(),scope:day,sales:DB.sales.filter(x=>x.date===day),expenses:DB.expenses.filter(x=>x.date===day),purchases:DB.purchases.filter(x=>x.date===day),days:DB.days[day]?{[day]:DB.days[day]}:{}};
+  if(day)return{app:'shopaccounts',v:1,exported:Date.now(),scope:day,shop:{name:DB.shop.name},sales:DB.sales.filter(x=>x.date===day),expenses:DB.expenses.filter(x=>x.date===day),purchases:DB.purchases.filter(x=>x.date===day||(x.mod&&x.mod>Date.now()-7*864e5)),days:DB.days[day]?{[day]:DB.days[day]}:{}};
   return{app:'shopaccounts',v:1,exported:Date.now(),shop:DB.shop,products:DB.products,sales:DB.sales,expenses:DB.expenses,purchases:DB.purchases,days:DB.days};
 }
 const isStr=x=>typeof x==='string',isNum=x=>typeof x==='number'&&isFinite(x),isDate=x=>isStr(x)&&/^\d{4}-\d{2}-\d{2}$/.test(x);
@@ -579,8 +619,10 @@ function mergeData(o){
     else if(s.void&&!ex.void){ex.void=true;r.voided++}
   }
   for(const e of (o.expenses||[]))if(isStr(e.id)&&isDate(e.date)&&isNum(e.amt)&&isStr(e.desc)&&!have(DB.expenses,e.id)){DB.expenses.push({id:e.id,ts:isNum(e.ts)?e.ts:Date.now(),date:e.date,desc:e.desc,amt:e.amt,paid:e.paid==='other'?'other':'cash',staff:isStr(e.staff)?e.staff:'',...(e.monthly&&/^\d{4}-\d{2}$/.test(e.ym)?{monthly:true,ym:e.ym}:{})});r.expenses++}
-  for(const p of (o.purchases||[])){const x=DB.purchases.find(y=>y.id===p.id);if(x&&x.paid==='pending'&&(p.paid==='cash'||p.paid==='other')){x.paid=p.paid;if(isDate(p.payDate))x.payDate=p.payDate}}
-  for(const p of (o.purchases||[]))if(isStr(p.id)&&isDate(p.date)&&isNum(p.total)&&isNum(p.qty)&&p.qty>0&&isStr(p.item)&&!have(DB.purchases,p.id)){DB.purchases.push({id:p.id,ts:isNum(p.ts)?p.ts:Date.now(),date:p.date,item:p.item,qty:p.qty,unit:isStr(p.unit)?p.unit:'pcs',total:p.total,paid:p.paid==='other'?'other':p.paid==='pending'?'pending':'cash',payDate:isDate(p.payDate)?p.payDate:undefined,staff:isStr(p.staff)?p.staff:''});r.purchases++}
+  for(const p of (o.purchases||[])){const x=DB.purchases.find(y=>y.id===p.id);if(!x)continue;
+    if(isNum(p.mod)&&p.mod>(x.mod||0)&&isStr(p.item)&&isNum(p.total)&&isNum(p.qty)&&p.qty>0){Object.assign(x,{item:p.item,qty:p.qty,unit:isStr(p.unit)?p.unit:x.unit,total:p.total,paid:p.paid==='other'?'other':p.paid==='pending'?'pending':'cash',payDate:isDate(p.payDate)?p.payDate:undefined,mod:p.mod})}
+    else if(x.paid==='pending'&&(p.paid==='cash'||p.paid==='other')){x.paid=p.paid;if(isDate(p.payDate))x.payDate=p.payDate}}
+  for(const p of (o.purchases||[]))if(isStr(p.id)&&isDate(p.date)&&isNum(p.total)&&isNum(p.qty)&&p.qty>0&&isStr(p.item)&&!have(DB.purchases,p.id)){DB.purchases.push({id:p.id,ts:isNum(p.ts)?p.ts:Date.now(),date:p.date,item:p.item,qty:p.qty,unit:isStr(p.unit)?p.unit:'pcs',total:p.total,paid:p.paid==='other'?'other':p.paid==='pending'?'pending':'cash',payDate:isDate(p.payDate)?p.payDate:undefined,staff:isStr(p.staff)?p.staff:'',mod:isNum(p.mod)?p.mod:undefined});r.purchases++}
   for(const p of (o.products||[]))if(isStr(p.id)&&isStr(p.name)&&isNum(p.price)&&isStr(p.cat)&&!have(DB.products,p.id)){DB.products.push({id:p.id,name:p.name,ar:isStr(p.ar)?p.ar:'',cat:p.cat,price:p.price,active:p.active!==false});r.products++}
   for(const[k,v]of Object.entries(o.days||{}))if(isDate(k)&&v&&!DB.days[k])DB.days[k]={opening:isNum(v.opening)?v.opening:null,counted:isNum(v.counted)?v.counted:null};
   save();return r;
@@ -620,7 +662,7 @@ function act(a,v,el){
     case'bprev':case'bnext':{const[y,m]=UI.bm.split('-').map(Number),d=new Date(y,m-1+(a==='bnext'?1:-1),1);UI.bm=`${d.getFullYear()}-${pad(d.getMonth()+1)}`;render();break}
     case'addPur':addPur();break;
     case'delExp':confirmBox('Delete this expense?','Delete',()=>{DB.expenses=DB.expenses.filter(x=>x.id!==v);save();closeModal();render()},true);break;
-    case'payPur':{const p=DB.purchases.find(x=>x.id===v);if(p){p.paid=el.dataset.m==='cash'?'cash':'other';p.payDate=today();save();toast('Marked paid');render()}break}
+    case'payPur':{const p=DB.purchases.find(x=>x.id===v);if(p){p.paid=el.dataset.m==='cash'?'cash':'other';p.payDate=today();p.mod=Date.now();save();toast('Marked paid');render()}break}
     case'delPur':confirmBox('Delete this purchase?','Delete',()=>{DB.purchases=DB.purchases.filter(x=>x.id!==v);save();closeModal();render()},true);break;
     case'rp':UI.rp=v;render();break;
     case'rprev':UI.rd=shiftP(UI.rp,UI.rd,-1);render();break;
@@ -637,6 +679,17 @@ function act(a,v,el){
     case'prodDel':confirmBox('Delete this product? Past sales are not affected.','Delete',()=>{DB.products=DB.products.filter(x=>x.id!==v);save();closeModal();render()},true);break;
     case'export':{shareBlob(new Blob([JSON.stringify(exportObj())],{type:'application/json'}),`${(DB.shop.name.replace(/[^a-z0-9]+/gi,'-')||'shop')}-backup-${today()}.json`);DB.lastBackup=Date.now();save();break}
     case'import':$('#file').value='';$('#file').click();break;
+    case'importStore':$('#sfile').value='';$('#sfile').click();break;
+    case'openStore':if(STORES[v]){MINE=DB;DB=STORES[v];UI.mgr=v;UI.tab='ov';UI.date=today();UI.rd=today();render()}break;
+    case'closeStore':if(UI.mgr){DB=MINE;MINE=null;UI.mgr=null;UI.tab='settings';UI.date=today();UI.rd=today();render()}break;
+    case'delStore':confirmBox('Remove all imported data of “'+v+'” from this phone? The employee still has their own copy.','Remove',()=>{delete STORES[v];saveStores();closeModal();render()},true);break;
+    case'reloadApp':location.reload();break;
+    case'chkUpd':{toast('Checking for updates…');const r=window.SWREG;if(!r){toast('Updates work only in the installed app');break}r.update().then(()=>setTimeout(()=>{if(!window.__rl)toast('You have the latest version ('+APPV+')')},2500)).catch(()=>toast('Could not check. Are you online?'));break}
+    case'editPur':purModal(v);break;
+    case'purSave':{const p=DB.purchases.find(x=>x.id===v);if(!p)break;const item=$('#epi').value.trim(),qty=parseFloat(($('#epq').value||'1').replace(',','.')),total=P($('#ept').value),paid=$('#epp').value;
+      if(!item)return toast('Write the item name');if(!(qty>0))return toast('Enter a quantity');if(!(total>0))return toast('Enter the total');if(!paid)return toast('Choose who paid');
+      if(paid!==p.paid&&p.paid==='pending'&&paid!=='pending')p.payDate=today();
+      Object.assign(p,{item,qty,unit:$('#epu').value,total,paid,mod:Date.now()});save();closeModal();toast('Saved');render();break}
     case'demo':loadDemo();break;
     case'reset':confirmBox('Erase ALL data on this phone? This cannot be undone.','Erase everything',()=>{DB=seed();save();UI.cart=[];closeModal();toast('All data erased');render()},true);break;
     case'confirmYes':{const f=UI.cb;UI.cb=null;if(f)f();break}
@@ -659,6 +712,21 @@ $('#file').addEventListener('change',async e=>{
   catch(err){toast('Import failed: '+err.message)}
 });
 
+$('#sfile').addEventListener('change',async e=>{
+  const fl=[...e.target.files];if(!fl.length)return;
+  let sa=0,ex=0,pu=0,vo=0,ok=0,bad=[],stores=new Set();
+  for(const f of fl){
+    try{const o=JSON.parse(await f.text()),name=((o.shop&&o.shop.name)||'').trim();
+      if(!o||o.app!=='shopaccounts')throw new Error('not a Shop Accounts file');
+      if(!name)throw new Error('no shop name inside');
+      const r=importIntoStore(name,o);sa+=r.sales;ex+=r.expenses;pu+=r.purchases;vo+=r.voided;ok++;stores.add(r.store)}
+    catch(err){bad.push(f.name+': '+err.message)}
+  }
+  saveStores();
+  toast((ok?`Imported ${ok} file${ok>1?'s':''} into ${[...stores].join(', ')}: +${sa} sales, +${ex} expenses, +${pu} purchases`+(vo?`, ${vo} voided`:''):'Nothing imported')+(bad.length?` · Skipped: ${bad.join('; ')}`:''));
+  e.target.value='';render();
+});
+
 /* ================= demo data ================= */
 function loadDemo(){
   const act=DB.products.filter(p=>p.active!==false),rnd=n=>Math.floor(Math.random()*n),t=today();
@@ -675,7 +743,13 @@ function loadDemo(){
   DB.days[addDays(t,-20)]={opening:20000,counted:null};save();toast('Sample data loaded');render();
 }
 
-if('serviceWorker' in navigator&&/^https?:/.test(location.protocol))navigator.serviceWorker.register('sw.js').catch(()=>{});
+const APPV='v3';
+if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});
+if('serviceWorker' in navigator&&/^https?:/.test(location.protocol)){
+  const had=!!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').then(r=>{window.SWREG=r;document.addEventListener('visibilitychange',()=>{if(!document.hidden)r.update().catch(()=>{})});setInterval(()=>r.update().catch(()=>{}),36e5)}).catch(()=>{});
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{if(!had||window.__rl)return;window.__rl=1;if(!UI.cart.length&&!UI.modal)location.reload();else{UI.upd=true;render()}});
+}
 window.APP={DB:()=>DB,UI,render,act,reportModel,renderPages,pagesToPdf,drawer,summarize};
 render();
 </script>
