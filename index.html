@@ -88,7 +88,7 @@ nav button.on{color:var(--brand2)}
 .pill.ok{background:#dcfce7;color:#166534}.pill.bad{background:#fee2e2;color:#991b1b}.pill.warn{background:#fef3c7;color:#92400e}
 .void{opacity:.5;text-decoration:line-through}
 label.f{display:block;font-size:13px;font-weight:650;color:var(--muted);margin:10px 0 4px}
-input,select{font:inherit;width:100%;padding:12px;border-radius:12px;border:1.5px solid var(--line);background:#fff;color:var(--ink)}
+input,select,textarea{font:inherit;width:100%;padding:12px;border-radius:12px;border:1.5px solid var(--line);background:#fff;color:var(--ink)}
 input:focus,select:focus{outline:2px solid var(--brand);border-color:var(--brand)}
 .inl{display:flex;gap:8px}.inl input{flex:1}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
@@ -176,11 +176,37 @@ function load(){try{const r=localStorage.getItem(KEY);return r?JSON.parse(r):nul
 const SKEY='shopaccounts.stores.v1';let STORES={},MINE=null,CTX=false;
 try{STORES=JSON.parse(localStorage.getItem(SKEY))||{}}catch(e){STORES={}}
 function saveStores(){try{localStorage.setItem(SKEY,JSON.stringify(STORES))}catch(e){storageOK=false}}
+/* ---- cloud sync (Supabase RPC) ---- */
+const SYK='shopaccounts.sync.v1';
+let SYNC={};try{SYNC=JSON.parse(localStorage.getItem(SYK))||{}}catch(e){SYNC={}}
+if(!SYNC.dev){SYNC.dev=(Date.now().toString(36)+Math.random().toString(36).slice(2,10));}
+const saveSync=()=>{try{localStorage.setItem(SYK,JSON.stringify(SYNC))}catch(e){}};saveSync();
+async function rpc(fn,args){const u=(SYNC.u||'').replace(/\/+$/,'');const r=await fetch(u+'/rest/v1/rpc/'+fn,{method:'POST',headers:{apikey:SYNC.a,Authorization:'Bearer '+SYNC.a,'Content-Type':'application/json'},body:JSON.stringify(args)});const t=await r.text();if(!r.ok){let m=t;try{m=JSON.parse(t).message||t}catch(e){}throw new Error(String(m).slice(0,140))}return t?JSON.parse(t):null}
+function syncPayload(){const full=!SYNC.fullDone,cut=addDays(today(),-45),rec=x=>full||x.date>=cut||(x.mod&&x.mod>Date.now()-30*864e5);
+  const days={};for(const[k,v]of Object.entries(DB.days))if(full||k>=cut)days[k]=v;
+  return{app:'shopaccounts',v:1,exported:Date.now(),scope:full?'all':'recent',shop:{name:DB.shop.name},sales:DB.sales.filter(rec),expenses:DB.expenses.filter(rec),purchases:DB.purchases.filter(x=>rec(x)||remain(x)>0||(x.pays||[]).some(y=>y.date>=cut)),handovers:HO().filter(rec),days}}
+let _sy=null,_busy=false;
+function syncSoon(ms){if(!SYNC.k)return;clearTimeout(_sy);_sy=setTimeout(()=>pushNow(true),ms||15000)}
+async function pushNow(quiet){if(!SYNC.k||!SYNC.u||_busy)return;if(!navigator.onLine){if(!quiet)toast('No internet — will send later');return}
+  _busy=true;try{const full=!SYNC.fullDone;await rpc('shop_push',{p_key:SYNC.k,p_device:SYNC.dev,p_data:syncPayload()});if(full)SYNC.fullDone=true;SYNC.last=Date.now();SYNC.err='';saveSync();if(!quiet)toast('Sent to manager ✓')}
+  catch(e){SYNC.err=e.message;saveSync();if(!quiet)toast('Could not send: '+e.message)}finally{_busy=false;if(UI.tab==='settings'&&!UI.modal)render()}}
+async function pullAll(quiet){if(!SYNC.mk||!SYNC.u)return;if(!navigator.onLine){if(!quiet)toast('No internet');return}
+  try{const rows=await rpc('shop_pull',{p_mkey:SYNC.mk})||[];let sa=0,pu=0;SYNC.seen=SYNC.seen||{};const st=new Set();
+    for(const r of rows){if(!r.data||r.data.app!=='shopaccounts')continue;const o=r.data;o.shop={name:r.store};try{const x=importIntoStore(r.store,o);sa+=x.sales;pu+=x.purchases;st.add(x.store);if(!SYNC.seen[r.store]||r.updated_at>SYNC.seen[r.store])SYNC.seen[r.store]=r.updated_at}catch(e){}}
+    SYNC.last=Date.now();SYNC.err='';saveSync();if(!quiet)toast(st.size?`Updated ${[...st].join(', ')}: +${sa} sales, +${pu} purchases`:'No store data in the cloud yet');if(!UI.modal)render()}
+  catch(e){SYNC.err=e.message;saveSync();if(!quiet)toast('Could not fetch: '+e.message)}}
+const setupCode=(n,k)=>btoa(unescape(encodeURIComponent(JSON.stringify({u:SYNC.u,a:SYNC.a,k,n}))));
+function vSyncCard(){
+  const ts=t=>t?new Date(t).toLocaleString():'never',err=SYNC.err?`<div class="note" style="color:#b91c1c">Last problem: ${esc(SYNC.err)}</div>`:'';
+  if(SYNC.k)return `<div class="card"><h3>☁️ Cloud sync</h3><p class="sub" style="margin-top:0">Connected to <b>${esc(SYNC.n||'')}</b>. Your sales are sent to the manager automatically when you have internet. You only see your own store.</p><div class="row"><span class="l">Last sent</span><b>${esc(ts(SYNC.last))}</b></div>${err}<div class="two" style="margin-top:8px"><button class="btn primary" data-act="syncNow">📤 Send now</button><button class="btn" data-act="syncOff">Disconnect</button></div></div>`;
+  if(SYNC.mk)return `<div class="card"><h3>☁️ Cloud sync (manager)</h3><p class="sub" style="margin-top:0">Stores send their data automatically. Fetch it here — every store stays separate.</p><div class="row"><span class="l">Last fetched</span><b>${esc(ts(SYNC.last))}</b></div>${err}<button class="btn primary block" data-act="pullNow" style="margin-top:8px">🔄 Fetch from cloud</button><button class="btn block" data-act="codes" style="margin-top:8px">🔑 Setup codes for employees</button>${(SYNC.keys||[]).map(x=>`<div class="row"><span class="l"><b>${esc(x.name)}</b><small>send this code to the store’s employees</small></span><button class="mini" data-act="shareCode" data-v="${esc(x.name)}">Share</button></div>`).join('')}<button class="btn block" data-act="syncOff" style="margin-top:8px">Disconnect</button></div>`;
+  return `<div class="card"><h3>☁️ Cloud sync</h3><p class="sub" style="margin-top:0">Employees: paste the <b>setup code</b> your manager sent you. After that everything is sent automatically.</p><textarea id="scode" rows="3" placeholder="Paste setup code here"></textarea><button class="btn primary block" data-act="syncJoin" style="margin-top:8px">Connect this phone</button>
+  <details style="margin-top:12px"><summary class="sub">I am the manager</summary><label class="f">Project URL</label><input id="mu" placeholder="https://xxxx.supabase.co" autocapitalize="off"><label class="f">Anon (public) key</label><input id="ma" autocapitalize="off"><label class="f">Manager key</label><input id="mk" autocapitalize="off"><button class="btn block" data-act="mgrJoin" style="margin-top:8px">Connect as manager</button></details></div>`}
 /* second safety copy in IndexedDB (survives if the browser clears localStorage) */
 let _mt=null;
 function idb(){return new Promise((res,rej)=>{try{const q=indexedDB.open('shopaccounts-safe',1);q.onupgradeneeded=()=>q.result.createObjectStore('k');q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error)}catch(e){rej(e)}})}
 function mirror(){clearTimeout(_mt);_mt=setTimeout(()=>{idb().then(d=>{const t=d.transaction('k','readwrite');t.objectStore('k').put({mine:MINE||DB,stores:STORES,at:Date.now()},'main')}).catch(()=>{})},800)}
-function save(){if(CTX||(typeof UI!=='undefined'&&UI.mgr)){saveStores();mirror();return}try{localStorage.setItem(KEY,JSON.stringify(DB))}catch(e){storageOK=false;tmem=DB}mirror()}
+function save(){if(CTX||(typeof UI!=='undefined'&&UI.mgr)){saveStores();mirror();return}try{localStorage.setItem(KEY,JSON.stringify(DB))}catch(e){storageOK=false;tmem=DB}mirror();syncSoon()}
 const FRESH=!load();
 let DB=load()||seed();
 if(!DB.days)DB.days={};
@@ -209,6 +235,12 @@ function itemAgg(sales){
 function staffAgg(sales){const m={};for(const x of sales){const k=x.staff||'(no name)',o=m[k]||(m[k]={name:k,n:0,total:0,cash:0,visa:0,mobile:0});o.n++;o.total+=x.total;o.cash+=x.cash||0;o.visa+=x.visa||0;o.mobile+=x.mobile||0}return Object.values(m).sort((a,b)=>b.total-a.total)}
 function catAgg(items){const m={};for(const i of items){const o=m[i.cat]||(m[i.cat]={cat:i.cat,qty:0,amt:0});o.qty+=i.qty;o.amt+=i.amt}return Object.values(m).sort((a,b)=>b.amt-a.amt)}
 
+const payList=p=>p.pays&&p.pays.length?p.pays:(p.paid==='cash'||p.paid==='other'?[{id:'x',date:p.payDate||p.date,amt:p.total,how:p.paid}]:[]);
+const paidAmt=p=>payList(p).reduce((a,x)=>a+x.amt,0);
+const remain=p=>p.paid==='pending'?Math.max(0,p.total-paidAmt(p)):0;
+function resettle(p){if(!(p.pays&&p.pays.length))return;if(p.total-paidAmt(p)<=0){const l=[...p.pays].sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:(a.ts||0)-(b.ts||0)).pop();p.paid=l.how;p.payDate=l.date}else p.paid='pending'}
+const remainAt=(p,asOf)=>{if(p.date>asOf)return 0;const paid=payList(p).filter(y=>y.date<=asOf).reduce((a,y)=>a+y.amt,0);return Math.max(0,p.total-paid)};
+const outstanding=asOf=>DB.purchases.map(p=>({p,rem:remainAt(p,asOf)})).filter(x=>x.rem>0).sort((a,b)=>a.p.date<b.p.date?-1:a.p.date>b.p.date?1:a.p.ts-b.p.ts);
 const HO=()=>DB.handovers||(DB.handovers=[]);
 const hoLbl=h=>h.how==='transfer'?'🏦 Transfer':'💵 Cash';
 /* cash drawer: opening (auto = previous closing) + cash sales - cash costs = expected; counted overrides closing */
@@ -216,7 +248,7 @@ function drawer(date){
   const cin={},cout={},dates=new Set([date]);
   for(const s of DB.sales)if(!s.void){cin[s.date]=(cin[s.date]||0)+(s.cash||0);dates.add(s.date)}
   for(const e of DB.expenses)if(e.paid==='cash'){cout[e.date]=(cout[e.date]||0)+e.amt;dates.add(e.date)}
-  for(const p of DB.purchases)if(p.paid==='cash'){const d=p.payDate||p.date;cout[d]=(cout[d]||0)+p.total;dates.add(d)}
+  for(const p of DB.purchases)for(const y of payList(p))if(y.how==='cash'){cout[y.date]=(cout[y.date]||0)+y.amt;dates.add(y.date)}
   const hnd={};for(const h of HO())if(!h.void){hnd[h.date]=(hnd[h.date]||0)+h.amt;dates.add(h.date)}
   for(const k of Object.keys(DB.days))dates.add(k);
   let prev=0,res=null;
@@ -284,13 +316,13 @@ function render(){
 function allDates(){return [...new Set([...DB.sales.map(x=>x.date),...DB.expenses.filter(e=>!e.monthly).map(x=>x.date),...DB.purchases.map(x=>x.date)])].sort()}
 function vOverview(){
   const s=summarize('0000-01-01','9999-12-31'),cs=custStats(s),ds=allDates(),last=ds[ds.length-1]||today(),dr=drawer(last);
-  const owed=DB.purchases.filter(p=>p.paid==='pending'),items=itemAgg(s.sales);
+  const owed=DB.purchases.filter(p=>remain(p)>0),items=itemAgg(s.sales);
   const rows=[['Today',...rangeOf('day',today())],['This week',...rangeOf('week',today())],['This month',...rangeOf('month',today())],['This year',...rangeOf('year',today())]].map(r=>{const x=summarize(r[1],r[2]);return[r[0],M(x.total),M(x.exp+x.pur),M(x.net)]});
   return `<div class="top"><div><h1>${esc(DB.shop.name)}</h1><div class="sub">${ds.length?`Data from ${fmtD(ds[0])} to ${fmtD(last)} · ${cs.days} sales day${cs.days===1?'':'s'}`:'No data yet'}</div></div></div>
   <div class="stats"><div class="stat big"><span>Total sales (all time)</span><b>${M(s.total)} ${CUR}</b></div><div class="stat"><span>💵 Cash</span><b>${M(s.cash)}</b></div><div class="stat"><span>💳 Visa</span><b>${M(s.visa)}</b></div><div class="stat"><span>📱 Mobile</span><b>${M(s.mobile)}</b></div>
    <div class="stat"><span>Customers</span><b>${s.orders}</b></div><div class="stat"><span>Items sold</span><b>${cs.items}</b></div><div class="stat"><span>Avg spend</span><b>${M(cs.avgSpend)}</b></div>
    <div class="stat"><span>Expenses</span><b>${M(s.exp)}</b></div><div class="stat"><span>Purchases</span><b>${M(s.pur)}</b></div><div class="stat ${s.net>=0?'pos':'neg'}"><span>Net</span><b>${M(s.net)}</b></div></div>
-  <div class="card"><h3>Cash &amp; owed</h3><div class="row"><span class="l">Cash in drawer <small>as of ${fmtD(last)}${dr&&dr.counted!=null?' (counted)':' (expected)'}</small></span><b>${M(dr?dr.closing:0)}</b></div><div class="row"><span class="l">Unpaid purchases <small>we still owe</small></span><b>${M(sum(owed,'total'))}</b></div></div>
+  <div class="card"><h3>Cash &amp; owed</h3><div class="row"><span class="l">Cash in drawer <small>as of ${fmtD(last)}${dr&&dr.counted!=null?' (counted)':' (expected)'}</small></span><b>${M(dr?dr.closing:0)}</b></div><div class="row"><span class="l">Unpaid purchases <small>we still owe</small></span><b>${M(owed.reduce((a,p)=>a+remain(p),0))}</b></div></div>
   <div class="card"><h3>Periods</h3>${table([{h:'Period'},{h:'Sales',r:1},{h:'Costs',r:1},{h:'Net',r:1}],rows)}<div class="note">For any other day, week, month or year, open the Reports tab.</div></div>
   <div class="card"><h3>Top products (all time)</h3>${items.length?table([{h:'Item'},{h:'Qty',r:1},{h:CUR,r:1}],items.slice(0,15).map(i=>[esc(i.name),i.qty,M(i.amt)])):'<div class="empty">No sales yet</div>'}</div>`;
 }
@@ -303,7 +335,7 @@ function importIntoStore(name,o){
 function vStoresCard(){
   const names=Object.keys(STORES).sort();
   return `<div class="card"><h3>🏬 Stores (manager)</h3><p class="sub" style="margin-top:0">Import each store’s data file here. Every store is kept separate, with its own totals, reports and cash. The same file can be imported again safely.</p>
-  ${names.map(n=>{const d=STORES[n],t=d.sales.filter(x=>!x.void).reduce((a,x)=>a+x.total,0);return `<div class="row"><span class="l"><b>${esc(n)}</b><small>${d.sales.length} sales · ${M(t)} ${CUR}</small></span><button class="mini" data-act="openStore" data-v="${esc(n)}">Open</button><button class="mini" data-act="delStore" data-v="${esc(n)}">✕</button></div>`}).join('')||'<div class="empty">No stores yet</div>'}
+  ${names.map(n=>{const d=STORES[n],t=d.sales.filter(x=>!x.void).reduce((a,x)=>a+x.total,0);return `<div class="row"><span class="l"><b>${esc(n)}</b><small>${d.sales.length} sales · ${M(t)} ${CUR}${(SYNC.seen&&SYNC.seen[n])?' · cloud update '+new Date(SYNC.seen[n]).toLocaleString():''}</small></span><button class="mini" data-act="openStore" data-v="${esc(n)}">Open</button><button class="mini" data-act="delStore" data-v="${esc(n)}">✕</button></div>`}).join('')||'<div class="empty">No stores yet</div>'}
   <div style="height:10px"></div><button class="btn primary block" data-act="importStore">⬆ Import store data file(s)</button></div>`;
 }
 function vLock(){return `<div class="card" style="margin-top:40px"><h2>🔒 Manager area</h2><p class="sub">Enter the manager PIN to open ${UI.tab==='reports'?'Reports':'Settings'}.</p><input id="pinIn" type="password" inputmode="numeric" placeholder="PIN" autocomplete="off"><div style="height:10px"></div><button class="btn primary big" data-act="unlock">Unlock</button></div>`}
@@ -411,16 +443,24 @@ function vCosts(){
   const seg=`<div class="seg"><button class="${isP?'on':''}" data-act="seg" data-v="pur">🛒 Purchases (daily)</button><button class="${!isP?'on':''}" data-act="seg" data-v="bill">🧾 Monthly bills</button></div>`;
   return isP?vPur(seg):vBill(seg);
 }
-const payBreak=pu=>{const o={cash:0,other:0,pend:0};for(const p of pu){if(p.paid==='pending')o.pend+=p.total;else if(p.paid==='cash')o.cash+=p.total;else o.other+=p.total}return o};
+const payBreak=(pu,asOf)=>{asOf=asOf||'9999-12-31';const o={cash:0,other:0,pend:0};for(const p of pu){o.pend+=remainAt(p,asOf);for(const y of payList(p)){if(y.date<=asOf){if(y.how==='cash')o.cash+=y.amt;else o.other+=y.amt}}}return o};
 const payRows=pu=>{const b=payBreak(pu);return [[b.cash,'paid with employee cash'],[b.other,'paid from company account'],[b.pend,'not paid yet']].filter(x=>x[0]).map(x=>`<div class="row"><span class="l"><small>${x[1]}</small></span><b>${M(x[0])}</b></div>`).join('')};
 function purModal(id){const p=DB.purchases.find(x=>x.id===id);if(!p)return;UI.modal='pur';
-  openModal(`<h2>Edit purchase</h2><label class="f">Item</label><input id="epi" value="${esc(p.item)}"><div class="two"><div><label class="f">Quantity</label><input id="epq" inputmode="decimal" value="${p.qty}"></div><div><label class="f">Unit</label><select id="epu">${[...new Set([...UNITS,p.unit])].map(u=>`<option ${u===p.unit?'selected':''}>${esc(u)}</option>`).join('')}</select></div></div><label class="f">Total (${CUR})</label><input id="ept" inputmode="decimal" value="${M(p.total)}"><label class="f">Who paid?</label><select id="epp"><option value="cash" ${p.paid==='cash'?'selected':''}>Employee cash (from the drawer)</option><option value="other" ${p.paid==='other'?'selected':''}>Company account (business card / bank)</option><option value="pending" ${p.paid==='pending'?'selected':''}>Not paid yet (pay later)</option></select><div style="height:12px"></div><div class="two"><button class="btn" data-act="closeModal">Cancel</button><button class="btn primary" data-act="purSave" data-v="${esc(id)}">Save</button></div>`)}
-const payLbl=p=>p.paid==='pending'?'⏳ Not paid yet':(p.paid==='cash'?'Employee cash':'Company account')+(p.payDate&&p.payDate!==p.date?' · paid '+fmtS(p.payDate):'');
+  openModal(`<h2>Edit purchase</h2><label class="f">Item</label><input id="epi" value="${esc(p.item)}"><div class="two"><div><label class="f">Quantity</label><input id="epq" inputmode="decimal" value="${p.qty}"></div><div><label class="f">Unit</label><select id="epu">${[...new Set([...UNITS,p.unit])].map(u=>`<option ${u===p.unit?'selected':''}>${esc(u)}</option>`).join('')}</select></div></div><label class="f">Total (${CUR})</label><input id="ept" inputmode="decimal" value="${M(p.total)}"><label class="f">Who paid?</label><select id="epp" ${p.pays&&p.pays.length?'disabled':''}><option value="cash" ${p.paid==='cash'?'selected':''}>Employee cash (from the drawer)</option><option value="other" ${p.paid==='other'?'selected':''}>Company account (business card / bank)</option><option value="pending" ${p.paid==='pending'?'selected':''}>Not paid yet (pay later)</option></select><div style="height:12px"></div><div class="two"><button class="btn" data-act="closeModal">Cancel</button><button class="btn primary" data-act="purSave" data-v="${esc(id)}">Save</button></div>`)}
+const payLbl=p=>{if(p.paid==='pending')return paidAmt(p)>0?'⏳ Part paid '+M(paidAmt(p))+' of '+M(p.total):'⏳ Not paid yet';
+  if(p.pays&&p.pays.length)return '✅ Bought '+fmtS(p.date)+' → settled '+fmtS(p.payDate);
+  return (p.paid==='cash'?'Employee cash':'Company account')+(p.payDate&&p.payDate!==p.date?' · paid '+fmtS(p.payDate):'')};
+const howL=h=>h==='cash'?'employee cash':'company account';
 function unpaidCard(){
-  const L=DB.purchases.filter(p=>p.paid==='pending').sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:a.ts-b.ts);
-  if(!L.length)return '';
-  return `<div class="card" style="border:2px solid #f59e0b"><h3>⏳ Unpaid purchases (we owe)</h3>${L.map(p=>`<div class="row"><span class="l">${esc(p.item)}<small>${fmtS(p.date)} · ${p.qty} ${esc(p.unit)}</small></span><b>${M(p.total)}</b></div><div class="row" style="gap:6px"><button class="btn block" data-act="payPur" data-v="${p.id}" data-m="cash">Paid with employee cash</button><button class="btn block" data-act="payPur" data-v="${p.id}" data-m="other">Paid from company account</button></div>`).join('')}<div class="row total"><span class="l">Total owed</span><b>${M(sum(L,'total'))}</b></div><div class="note">Pending items already count as a cost on the day you bought them. The cash drawer is only reduced when you mark them paid.</div></div>`;
+  const L=DB.purchases.filter(p=>remain(p)>0).sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:a.ts-b.ts);
+  const D=DB.purchases.filter(p=>p.pays&&p.pays.length&&p.paid!=='pending').sort((a,b)=>(a.payDate<b.payDate?1:-1)).slice(0,15);
+  let h='';
+  if(L.length)h+=`<div class="card" style="border:2px solid #f59e0b"><h3>⏳ Unpaid purchases (we owe)</h3>${L.map(p=>`<div class="row"><span class="l">${esc(p.item)}<small>Bought ${fmtS(p.date)} · ${p.qty} ${esc(p.unit)} · total ${M(p.total)}</small>${payList(p).map(y=>`<small>✔ ${fmtS(y.date)} · ${M(y.amt)} · ${howL(y.how)}</small>`).join('')}</span><b>${M(remain(p))}</b></div><div class="row"><button class="btn block" data-act="settlePur" data-v="${p.id}">💰 Pay / settle</button></div>`).join('')}<div class="row total"><span class="l">Total still owed</span><b>${M(L.reduce((a,p)=>a+remain(p),0))}</b></div><div class="note">Pending items count as a cost on the day you bought them. The cash drawer is reduced only on the day you really pay (employee cash). You can pay in parts.</div></div>`;
+  if(D.length)h+=`<div class="card"><h3>✅ Settled later</h3>${D.map(p=>`<div class="row"><span class="l">${esc(p.item)}<small>Bought ${fmtS(p.date)} → fully paid ${fmtS(p.payDate)}</small>${p.pays.map(y=>`<small>✔ ${fmtS(y.date)} · ${M(y.amt)} · ${howL(y.how)}</small>`).join('')}</span><b>${M(p.total)}</b></div>`).join('')}</div>`;
+  return h;
 }
+function settleModal(id){const p=DB.purchases.find(x=>x.id===id);if(!p)return;UI.modal='settle';
+  openModal(`<h2>Pay: ${esc(p.item)}</h2><p class="sub">Bought ${fmtS(p.date)} · total ${M(p.total)} · still owed <b>${M(remain(p))}</b></p><label class="f">Amount paid now (${CUR})</label><input id="sa" inputmode="decimal" value="${M(remain(p))}"><label class="f">Date paid</label><input id="sd" type="date" value="${today()}" max="${today()}"><label class="f">Paid from</label><select id="sh"><option value="cash">Employee cash (from the drawer)</option><option value="other">Company account (business card / bank)</option></select><div style="height:12px"></div><div class="two"><button class="btn" data-act="closeModal">Cancel</button><button class="btn primary" data-act="settleSave" data-v="${esc(id)}">Save</button></div>`)}
 function vPur(seg){
   const d=UI.date,s=summarize(d,d),lb=lastBuys(),hist=[...new Set([...Object.keys(lb),...PUR_DEF])].sort();
   const recent=Object.entries(lb).sort((a,b)=>b[1].ts-a[1].ts).slice(0,10).map(x=>x[0]);
@@ -482,6 +522,7 @@ function vReports(){
    <div class="stat"><span>Expenses</span><b>${M(s.exp)}</b></div><div class="stat"><span>Purchases</span><b>${M(s.pur)}</b></div><div class="stat ${s.net>=0?'pos':'neg'}" style="grid-column:1/-1"><span>Net</span><b>${M(s.net)}</b></div></div>
   <div class="note">Net = sales − expenses − stock purchases (cash basis: stock counts when you buy it).${s.voided.length?` Excluded: ${s.voided.length} voided sale(s), ${M(sum(s.voided,'total'))} ${CUR}.`:''}</div>
   ${s.pu.length?`<div class="card"><h3>Purchases: who paid</h3>${payRows(s.pu)}</div>`:''}
+  ${(()=>{const e=b>today()?today():b,o=outstanding(e);return o.length?`<div class="card" style="border:2px solid #f59e0b"><h3>⏳ Still owed on ${fmtD(e)}</h3>${o.map(x=>`<div class="row"><span class="l">${esc(x.p.item)}<small>Bought ${fmtS(x.p.date)} · total ${M(x.p.total)}</small></span><b>${M(x.rem)}</b></div>`).join('')}<div class="row total"><span class="l">Total owed</span><b>${M(o.reduce((a,y)=>a+y.rem,0))}</b></div></div>`:''})()}
   ${custCard(s,p!=='day')}
   <div class="actions"><button class="btn primary" data-act="shareRep">📄 Preview &amp; send PDF</button><button class="btn" data-act="waRep">💬 Text summary only</button></div>
   ${sa.length?`<div class="card"><h3>By staff</h3>${table([{h:'Staff'},{h:'Sales',r:1},{h:CUR,r:1}],sa.map(x=>[esc(x.name),x.n,M(x.total)]),['Total',s.orders,M(s.total)])}</div>`:''}
@@ -510,6 +551,7 @@ function vSettings(){
   <div class="card"><h3>Data</h3><p class="sub" style="margin-top:0">All data lives on this phone. Employees send the PDF + day data file to the group; the manager imports the data file here to merge it.</p>
    <div class="actions"><button class="btn" data-act="export">⬇ Export backup</button><button class="btn" data-act="import">⬆ Import / merge file</button></div>
    <div class="sub">Last backup: ${DB.lastBackup?new Date(DB.lastBackup).toLocaleString():'never'}</div></div>
+  ${vSyncCard()}
   <div class="card"><h3>App updates</h3><p class="sub" style="margin-top:0">New versions install by themselves. Your sales and purchases stay on the phone. Never delete the app.</p><button class="btn block" data-act="chkUpd">🔄 Check for updates</button></div>
   <div class="card"><h3>Danger zone</h3>${noSales?'<button class="btn block" data-act="demo" style="margin-bottom:8px">Load sample data (to try the app)</button>':''}<button class="btn danger block" data-act="reset">Erase all data</button></div>
   <div class="note" style="text-align:center">Shop Accounts ${APPV} · amounts in ${CUR} (3 decimals)</div>`;
@@ -522,11 +564,12 @@ function prodModal(id){
 
 /* ================= reports → text / PDF ================= */
 function reportModel(p,d){
-  const[a,b]=rangeOf(p,d),s=summarize(a,b),dr=p==='day'?drawer(d):null,blocks=[];
+  const[a,b]=rangeOf(p,d),asOf=b>today()?today():b,OUT=outstanding(asOf),owedT=OUT.reduce((x,y)=>x+y.rem,0),s=summarize(a,b),dr=p==='day'?drawer(d):null,blocks=[];
   const title={day:'Daily Sales Report',week:'Weekly Sales Report',month:'Monthly Sales Report',year:'Yearly Sales Report'}[p];
   const lines=[labelP(p,d)];if(DB.shop.staff)lines.push('Prepared by: '+DB.shop.staff);
   blocks.push({type:'title',text:DB.shop.name,sub:title,lines});
-  const kv=[['Total sales',M(s.total)+' '+CUR],['  Cash sales',M(s.cash)],['  Visa sales',M(s.visa)],['  Mobile / transfer sales',M(s.mobile)],['Expenses',M(s.exp)],['Stock purchases',M(s.pur)],...(()=>{const b=payBreak(s.pu);return [[b.cash,'  paid with employee cash'],[b.other,'  paid from company account'],[b.pend,'  not paid yet']].filter(x=>x[0]).map(x=>[x[1],M(x[0])])})(),['Net (sales - costs)',M(s.net)+' '+CUR]];
+  const kv=[['Total sales',M(s.total)+' '+CUR],['  Cash sales',M(s.cash)],['  Visa sales',M(s.visa)],['  Mobile / transfer sales',M(s.mobile)],['Expenses',M(s.exp)],['Stock purchases',M(s.pur)],...(()=>{const b=payBreak(s.pu,asOf);return [[b.cash,'  paid with employee cash'],[b.other,'  paid from company account'],[b.pend,'  not paid yet']].filter(x=>x[0]).map(x=>[x[1],M(x[0])])})(),['Net (sales - costs)',M(s.net)+' '+CUR]];
+  if(owedT)kv.push(['Still owed (unpaid purchases)',M(owedT)]);
   if(s.voided.length)kv.push(['Voided sales (excluded)',s.voided.length+' / '+M(sum(s.voided,'total'))]);
   const bills=sum(s.ex.filter(e=>e.monthly),'amt');if(bills)kv.splice(5,0,['  of which monthly bills',M(bills)]);
   blocks.push({type:'kv',head:'Summary',rows:kv});
@@ -542,13 +585,14 @@ function reportModel(p,d){
   if(p!=='day'){const c=catAgg(items);blocks.push({type:'table',head:'By category',cols:[{h:'Category',w:.6},{h:'Qty',w:.15,a:'r'},{h:'Amount',w:.25,a:'r'}],rows:c.map(x=>[x.cat,String(x.qty),M(x.amt)])})}
   if(p==='day'){
     blocks.push({type:'table',head:'Expenses',cols:[{h:'Description',w:.55},{h:'Paid from',w:.2},{h:'Amount',w:.25,a:'r'}],rows:s.ex.map(e=>[e.desc,e.paid==='cash'?'Employee cash':'Company acct',M(e.amt)]),total:['Total','',M(s.exp)]});
-    blocks.push({type:'table',head:'Stock purchases',cols:[{h:'Item',w:.3},{h:'Qty',w:.16},{h:'Unit price',w:.15,a:'r'},{h:'Paid by',w:.2},{h:'Total',w:.19,a:'r'}],rows:s.pu.map(x=>[x.item,x.qty+' '+x.unit,M(x.total/x.qty),x.paid==='pending'?'Not paid yet':x.paid==='cash'?'Employee cash':'Company acct',M(x.total)]),total:['Total','','','',M(s.pur)]});
+    blocks.push({type:'table',head:'Stock purchases',cols:[{h:'Item',w:.3},{h:'Qty',w:.16},{h:'Unit price',w:.15,a:'r'},{h:'Paid by',w:.2},{h:'Total',w:.19,a:'r'}],rows:s.pu.map(x=>[x.item,x.qty+' '+x.unit,M(x.total/x.qty),remainAt(x,asOf)>0?(remainAt(x,asOf)<x.total?'Part paid':'Not paid yet'):x.pays&&x.pays.length?'Paid later':x.paid==='cash'?'Employee cash':'Company acct',M(x.total)]),total:['Total','','','',M(s.pur)]});
     const all=DB.sales.filter(x=>x.date===d).sort((x,y)=>x.ts-y.ts);
     blocks.push({type:'table',head:'All sales',cols:[{h:'#',w:.07},{h:'Time',w:.1},{h:'Items',w:.5},{h:'Pay',w:.12},{h:'Total',w:.21,a:'r'}],rows:all.map((x,i)=>[String(i+1),hhmm(x.ts),(x.void?'[VOID] ':'')+x.items.map(it=>it.qty+'x '+it.name).join(', '),PAYL[payOf(x)],M(x.total)])});
   }else{
     const g={};for(const e of s.ex)g[(e.monthly?'Bill: ':'Expense: ')+e.desc]=(g[(e.monthly?'Bill: ':'Expense: ')+e.desc]||0)+e.amt;for(const x of s.pu)g['Purchase: '+x.item]=(g['Purchase: '+x.item]||0)+x.total;
     blocks.push({type:'table',head:'Costs',cols:[{h:'Cost',w:.7},{h:'Amount',w:.3,a:'r'}],rows:Object.entries(g).sort((x,y)=>y[1]-x[1]).map(([k,v])=>[k,M(v)]),total:['Total',M(s.exp+s.pur)]});
   }
+  if(OUT.length)blocks.push({type:'table',head:'⏳ Unpaid purchases — still owed on '+fmtD(asOf),cols:[{h:'Item',w:.3},{h:'Bought',w:.17},{h:'Total',w:.17,a:'r'},{h:'Paid so far',w:.18,a:'r'},{h:'Still owed',w:.18,a:'r'}],rows:OUT.map(x=>[x.p.item,fmtS(x.p.date),M(x.p.total),M(x.p.total-x.rem),M(x.rem)]),total:['Total owed','','','',M(owedT)]});
   const slug=DB.shop.name.replace(/[^a-z0-9]+/gi,'-').replace(/^-|-$/g,'')||'Shop';
   const fn=`${slug}-${{day:'Daily',week:'Weekly',month:'Monthly',year:'Yearly'}[p]}-${p==='day'?d:p==='week'?a+'_to_'+b:p==='month'?d.slice(0,7):d.slice(0,4)}`;
   return{blocks,fn,s,dr,a,b,p,d};
@@ -557,6 +601,7 @@ function reportText(p,d){
   const m=reportModel(p,d),s=m.s,t=[];
   t.push(`*${DB.shop.name}* — ${{day:'Daily',week:'Weekly',month:'Monthly',year:'Yearly'}[p]} report`,labelP(p,d),'');
   t.push(`Total sales: *${M(s.total)} ${CUR}*`,`Customers: ${s.orders} · items ${custStats(s).items} · avg spend ${M(custStats(s).avgSpend)}`,`  Cash: ${M(s.cash)}`,`  Visa: ${M(s.visa)}`,`  Mobile/transfer: ${M(s.mobile)}`,`Expenses: ${M(s.exp)}`,`Purchases: ${M(s.pur)}`,`Net: *${M(s.net)} ${CUR}*`);
+  {const o=outstanding(m.b>today()?today():m.b),ot=o.reduce((x,y)=>x+y.rem,0);if(ot)t.push('',`⏳ Still owed (unpaid purchases): ${M(ot)} ${CUR}`+o.map(x=>`\n  ${x.p.item} (bought ${fmtS(x.p.date)}): ${M(x.rem)}`).join(''))}
   if(m.dr)t.push('',`Drawer: opening ${M(m.dr.opening)}`+(m.dr.handed?`, given to boss ${M(m.dr.handed)}`:'')+` → expected ${M(m.dr.expected)}`+(m.dr.counted!=null?`, counted ${M(m.dr.counted)} (${m.dr.diff===0?'matches':(m.dr.diff>0?'over ':'short ')+M(Math.abs(m.dr.diff))})`:''));
   if(s.voided.length)t.push(`Voided: ${s.voided.length} sale(s), ${M(sum(s.voided,'total'))}`);
   if(DB.shop.staff)t.push('',`By: ${DB.shop.staff}`);
@@ -646,9 +691,10 @@ function mergeData(o){
   }
   for(const e of (o.expenses||[]))if(isStr(e.id)&&isDate(e.date)&&isNum(e.amt)&&isStr(e.desc)&&!have(DB.expenses,e.id)){DB.expenses.push({id:e.id,ts:isNum(e.ts)?e.ts:Date.now(),date:e.date,desc:e.desc,amt:e.amt,paid:e.paid==='other'?'other':'cash',staff:isStr(e.staff)?e.staff:'',...(e.monthly&&/^\d{4}-\d{2}$/.test(e.ym)?{monthly:true,ym:e.ym}:{})});r.expenses++}
   for(const p of (o.purchases||[])){const x=DB.purchases.find(y=>y.id===p.id);if(!x)continue;
+    if(Array.isArray(p.pays)){x.pays=x.pays||[];let ch=0;for(const y of p.pays)if(isStr(y.id)&&isDate(y.date)&&isNum(y.amt)&&y.amt>0&&!x.pays.some(z=>z.id===y.id)){x.pays.push({id:y.id,date:y.date,amt:y.amt,how:y.how==='other'?'other':'cash',ts:isNum(y.ts)?y.ts:Date.now()});ch=1}if(ch){x.mod=Math.max(x.mod||0,isNum(p.mod)?p.mod:0);resettle(x)}}
     if(isNum(p.mod)&&p.mod>(x.mod||0)&&isStr(p.item)&&isNum(p.total)&&isNum(p.qty)&&p.qty>0){Object.assign(x,{item:p.item,qty:p.qty,unit:isStr(p.unit)?p.unit:x.unit,total:p.total,paid:p.paid==='other'?'other':p.paid==='pending'?'pending':'cash',payDate:isDate(p.payDate)?p.payDate:undefined,mod:p.mod})}
-    else if(x.paid==='pending'&&(p.paid==='cash'||p.paid==='other')){x.paid=p.paid;if(isDate(p.payDate))x.payDate=p.payDate}}
-  for(const p of (o.purchases||[]))if(isStr(p.id)&&isDate(p.date)&&isNum(p.total)&&isNum(p.qty)&&p.qty>0&&isStr(p.item)&&!have(DB.purchases,p.id)){DB.purchases.push({id:p.id,ts:isNum(p.ts)?p.ts:Date.now(),date:p.date,item:p.item,qty:p.qty,unit:isStr(p.unit)?p.unit:'pcs',total:p.total,paid:p.paid==='other'?'other':p.paid==='pending'?'pending':'cash',payDate:isDate(p.payDate)?p.payDate:undefined,staff:isStr(p.staff)?p.staff:'',mod:isNum(p.mod)?p.mod:undefined});r.purchases++}
+    else if(x.paid==='pending'&&!(p.pays&&p.pays.length)&&(p.paid==='cash'||p.paid==='other')){x.paid=p.paid;if(isDate(p.payDate))x.payDate=p.payDate}}
+  for(const p of (o.purchases||[]))if(isStr(p.id)&&isDate(p.date)&&isNum(p.total)&&isNum(p.qty)&&p.qty>0&&isStr(p.item)&&!have(DB.purchases,p.id)){DB.purchases.push({id:p.id,ts:isNum(p.ts)?p.ts:Date.now(),date:p.date,item:p.item,qty:p.qty,unit:isStr(p.unit)?p.unit:'pcs',total:p.total,paid:p.paid==='other'?'other':p.paid==='pending'?'pending':'cash',payDate:isDate(p.payDate)?p.payDate:undefined,staff:isStr(p.staff)?p.staff:'',mod:isNum(p.mod)?p.mod:undefined,...(Array.isArray(p.pays)&&p.pays.length?{pays:p.pays.filter(y=>isStr(y.id)&&isDate(y.date)&&isNum(y.amt)&&y.amt>0).map(y=>({id:y.id,date:y.date,amt:y.amt,how:y.how==='other'?'other':'cash',ts:isNum(y.ts)?y.ts:Date.now()}))}:{})});r.purchases++}
   for(const p of (o.products||[]))if(isStr(p.id)&&isStr(p.name)&&isNum(p.price)&&isStr(p.cat)&&!have(DB.products,p.id)){DB.products.push({id:p.id,name:p.name,ar:isStr(p.ar)?p.ar:'',cat:p.cat,price:p.price,active:p.active!==false});r.products++}
   for(const h of (o.handovers||[])){if(!isStr(h.id))continue;const x=HO().find(y=>y.id===h.id);
     if(x){if(h.void&&!x.void)x.void=true}
@@ -691,7 +737,10 @@ function act(a,v,el){
     case'bprev':case'bnext':{const[y,m]=UI.bm.split('-').map(Number),d=new Date(y,m-1+(a==='bnext'?1:-1),1);UI.bm=`${d.getFullYear()}-${pad(d.getMonth()+1)}`;render();break}
     case'addPur':addPur();break;
     case'delExp':confirmBox('Delete this expense?','Delete',()=>{DB.expenses=DB.expenses.filter(x=>x.id!==v);save();closeModal();render()},true);break;
-    case'payPur':{const p=DB.purchases.find(x=>x.id===v);if(p){p.paid=el.dataset.m==='cash'?'cash':'other';p.payDate=today();p.mod=Date.now();save();toast('Marked paid');render()}break}
+    case'settlePur':settleModal(v);break;
+    case'settleSave':{const p=DB.purchases.find(x=>x.id===v);if(!p)break;const amt=P($('#sa').value),d=$('#sd').value,how=$('#sh').value,r=remain(p);
+      if(!(amt>0))return toast('Enter the amount');if(amt>r)return toast('Amount is more than what is owed ('+M(r)+')');if(!isDate(d)||d<p.date)return toast('Pick a valid date (not before the purchase day)');
+      p.pays=p.pays||[];p.pays.push({id:uid(),date:d,amt,how,ts:Date.now()});p.mod=Date.now();resettle(p);save();closeModal();toast(remain(p)>0?'Part payment saved · still owed '+M(remain(p)):'Fully paid ✓ — closed');render();break}
     case'delPur':confirmBox('Delete this purchase?','Delete',()=>{DB.purchases=DB.purchases.filter(x=>x.id!==v);save();closeModal();render()},true);break;
     case'rp':UI.rp=v;render();break;
     case'rprev':UI.rd=shiftP(UI.rp,UI.rd,-1);render();break;
@@ -726,13 +775,20 @@ function act(a,v,el){
       else{const g=id=>{const t=$('#'+id).value.trim();return t?P(t):0},c=g('esc'),k=g('esk'),mt=$('#esm').value.trim();if(!(c>=0&&k>=0&&c+k<=total))return toast('Cash + Visa must not exceed '+M(total));cash=c;visa=k;
         if(mt){const m=P(mt);if(!(m>=0)||c+k+m!==total)return toast('Cash + Visa + Mobile must equal '+M(total));mobile=m}else mobile=total-c-k}
       Object.assign(x,{items:ES.items,total,cash,visa,mobile,mod:Date.now()});ES=null;save();closeModal();toast('Sale updated');render();break}
+    case'syncJoin':{try{const o=JSON.parse(decodeURIComponent(escape(atob($('#scode').value.trim()))));if(!o.u||!o.a||!o.k)throw 0;SYNC={...SYNC,u:o.u,a:o.a,k:o.k,n:o.n||'',mk:undefined,fullDone:false,err:''};saveSync();toast('Connected to '+(o.n||'store')+' ✓');pushNow(false);render()}catch(e){toast('That setup code is not valid')}break}
+    case'mgrJoin':{const u=$('#mu').value.trim(),a=$('#ma').value.trim(),k=$('#mk').value.trim();if(!/^https:\/\//.test(u)||!a||!k)return toast('Fill all three fields');SYNC={...SYNC,u,a,mk:k,k:undefined,err:''};saveSync();toast('Connecting…');pullAll(false);render();break}
+    case'syncOff':confirmBox('Disconnect cloud sync on this phone? Your data stays on the phone.','Disconnect',()=>{SYNC={dev:SYNC.dev};saveSync();closeModal();render()},true);break;
+    case'syncNow':pushNow(false);break;
+    case'pullNow':toast('Fetching…');pullAll(false);break;
+    case'codes':rpc('shop_keys',{p_mkey:SYNC.mk}).then(r=>{SYNC.keys=(r||[]).map(x=>({name:x.name,k:x.store_key}));saveSync();render();if(!SYNC.keys.length)toast('No stores in the cloud yet')}).catch(e=>toast('Could not get codes: '+e.message));break;
+    case'shareCode':{const x=(SYNC.keys||[]).find(y=>y.name===v);if(!x)break;const c=setupCode(x.name,x.k),msg='Open the app → Settings → Cloud sync → paste this setup code:\n\n'+c;if(navigator.share)navigator.share({text:msg}).catch(()=>{});else{try{navigator.clipboard.writeText(msg);toast('Code copied')}catch(e){window.prompt('Copy this code',c)}}break}
     case'reloadApp':location.reload();break;
     case'chkUpd':{toast('Checking for updates…');const r=window.SWREG;if(!r){toast('Updates work only in the installed app');break}r.update().then(()=>setTimeout(()=>{if(!window.__rl)toast('You have the latest version ('+APPV+')')},2500)).catch(()=>toast('Could not check. Are you online?'));break}
     case'editPur':purModal(v);break;
-    case'purSave':{const p=DB.purchases.find(x=>x.id===v);if(!p)break;const item=$('#epi').value.trim(),qty=parseFloat(($('#epq').value||'1').replace(',','.')),total=P($('#ept').value),paid=$('#epp').value;
+    case'purSave':{const p=DB.purchases.find(x=>x.id===v);if(!p)break;const item=$('#epi').value.trim(),qty=parseFloat(($('#epq').value||'1').replace(',','.')),total=P($('#ept').value),paid=(p.pays&&p.pays.length)?p.paid:$('#epp').value;
       if(!item)return toast('Write the item name');if(!(qty>0))return toast('Enter a quantity');if(!(total>0))return toast('Enter the total');if(!paid)return toast('Choose who paid');
       if(paid!==p.paid&&p.paid==='pending'&&paid!=='pending')p.payDate=today();
-      Object.assign(p,{item,qty,unit:$('#epu').value,total,paid,mod:Date.now()});save();closeModal();toast('Saved');render();break}
+      Object.assign(p,{item,qty,unit:$('#epu').value,total,paid,mod:Date.now()});resettle(p);save();closeModal();toast('Saved');render();break}
     case'demo':loadDemo();break;
     case'reset':confirmBox('Erase ALL data on this phone? This cannot be undone. Export a backup first!','Erase everything',()=>{if((prompt('Type ERASE to confirm')||'').trim().toUpperCase()!=='ERASE'){toast('Cancelled — nothing was erased');return}DB=seed();save();UI.cart=[];closeModal();toast('All data erased');render()},true);break;
     case'confirmYes':{const f=UI.cb;UI.cb=null;if(f)f();break}
@@ -786,7 +842,10 @@ function loadDemo(){
   DB.days[addDays(t,-20)]={opening:20000,counted:null};save();toast('Sample data loaded');render();
 }
 
-const APPV='v8';
+const APPV='v11';
+window.addEventListener('online',()=>{syncSoon(2000);if(SYNC.mk)pullAll(true)});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)syncSoon(500);else if(SYNC.mk)pullAll(true)});
+setTimeout(()=>{if(SYNC.k)pushNow(true);if(SYNC.mk)pullAll(true)},3000);
 if(FRESH)idb().then(d=>{const q=d.transaction('k').objectStore('k').get('main');q.onsuccess=()=>{const r=q.result;if(r&&r.mine&&((r.mine.sales||[]).length||(r.mine.purchases||[]).length||(r.mine.expenses||[]).length||Object.keys(r.stores||{}).length)){DB=r.mine;if(!DB.days)DB.days={};STORES=r.stores||{};MINE=null;try{localStorage.setItem(KEY,JSON.stringify(DB));saveStores()}catch(e){}render();toast('Your saved data was restored ✓')}}}).catch(()=>{});
 if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});
 if('serviceWorker' in navigator&&/^https?:/.test(location.protocol)){
