@@ -437,7 +437,8 @@ function vToday(){
 const BILL_DEF=['Water','Electricity','Gas','Internet / phone','Rent','Salaries','Maintenance','Other'];
 const PUR_DEF=['Corn (fresh)','Corn kernels','Cheese','Butter / oil','Sugar','Salt','Caramel','Nachos chips','Indomie box','Tea','Nescafe','Milk','Juice stock','Soft drinks stock','Water bottles','Cups','Napkins','Balloons stock','Candy stock','Flowers stock'];
 const UNITS=['pcs','kg','box','pack','bag','L','bottle','tray'];
-function lastBuys(){const m={};for(const p of [...DB.purchases].sort((a,b)=>a.ts-b.ts))m[p.item]={u:Math.round(p.total/p.qty),unit:p.unit,date:p.date,ts:p.ts};return m}
+const HI=()=>DB.hiddenItems||(DB.hiddenItems=[]);
+function lastBuys(){const m={};for(const p of [...DB.purchases].sort((a,b)=>a.ts-b.ts)){if(HI().includes(p.item))continue;m[p.item]={u:Math.round(p.total/p.qty),unit:p.unit,date:p.date,ts:p.ts}}return m}
 function vCosts(){
   const isP=UI.seg!=='bill';
   const seg=`<div class="seg"><button class="${isP?'on':''}" data-act="seg" data-v="pur">🛒 Purchases (daily)</button><button class="${!isP?'on':''}" data-act="seg" data-v="bill">🧾 Monthly bills</button></div>`;
@@ -462,7 +463,7 @@ function unpaidCard(){
 function settleModal(id){const p=DB.purchases.find(x=>x.id===id);if(!p)return;UI.modal='settle';
   openModal(`<h2>Pay: ${esc(p.item)}</h2><p class="sub">Bought ${fmtS(p.date)} · total ${M(p.total)} · still owed <b>${M(remain(p))}</b></p><label class="f">Amount paid now (${CUR})</label><input id="sa" inputmode="decimal" value="${M(remain(p))}"><label class="f">Date paid</label><input id="sd" type="date" value="${today()}" max="${today()}"><label class="f">Paid from</label><select id="sh"><option value="cash">Employee cash (from the drawer)</option><option value="other">Company account (business card / bank)</option></select><div style="height:12px"></div><div class="two"><button class="btn" data-act="closeModal">Cancel</button><button class="btn primary" data-act="settleSave" data-v="${esc(id)}">Save</button></div>`)}
 function vPur(seg){
-  const d=UI.date,s=summarize(d,d),lb=lastBuys(),hist=[...new Set([...Object.keys(lb),...PUR_DEF])].sort();
+  const d=UI.date,s=summarize(d,d),lb=lastBuys(),hist=[...new Set([...Object.keys(lb),...PUR_DEF])].filter(x=>!HI().includes(x)).sort();
   const recent=Object.entries(lb).sort((a,b)=>b[1].ts-a[1].ts).slice(0,10).map(x=>x[0]);
   return `${dateNav()}${seg}
   ${unpaidCard()}
@@ -476,7 +477,7 @@ function vPur(seg){
   <div style="height:12px"></div><button class="btn primary block" data-act="addPur">Add purchase</button></div>
   <div class="card"><h3>Purchases · ${fmtS(d)}</h3>${s.pu.length?s.pu.sort((a,b)=>a.ts-b.ts).map(p=>`<div class="row"><span class="l">${esc(p.item)}<small>${p.qty} ${esc(p.unit)} × ${M(p.total/p.qty)} · ${payLbl(p)}</small></span><b>${M(p.total)}</b><button class="mini" data-act="editPur" data-v="${p.id}">✎</button><button class="mini" data-act="delPur" data-v="${p.id}">✕</button></div>`).join('')+`<div class="row total"><span class="l">Total</span><b>${M(s.pur)}</b></div>`:'<div class="empty">No purchases on this day</div>'}</div>
   ${s.ex.filter(e=>!e.monthly).length?`<div class="card"><h3>Other expenses · ${fmtS(d)}</h3>${s.ex.filter(e=>!e.monthly).map(e=>`<div class="row"><span class="l">${esc(e.desc)}<small>${e.paid==='cash'?'Cash drawer':'Other'}</small></span><b>${M(e.amt)}</b><button class="mini" data-act="delExp" data-v="${e.id}">✕</button></div>`).join('')}<div class="note">Entered with an older version. Delete it here, or re-enter it as a purchase.</div></div>`:''}
-  ${Object.keys(lb).length?`<div class="card"><h3>Latest buying prices</h3>${Object.entries(lb).sort((a,b)=>b[1].ts-a[1].ts).slice(0,12).map(([k,v])=>`<div class="row"><span class="l">${esc(k)}<small>${fmtS(v.date)}</small></span><b>${M(v.u)} / ${esc(v.unit)}</b></div>`).join('')}</div>`:''}`;
+  ${Object.keys(lb).length?`<div class="card"><h3>Latest buying prices</h3>${Object.entries(lb).sort((a,b)=>b[1].ts-a[1].ts).slice(0,12).map(([k,v])=>`<div class="row"><span class="l">${esc(k)}<small>${fmtS(v.date)}</small></span><b>${M(v.u)} / ${esc(v.unit)}</b><button class="mini" data-act="hideItem" data-v="${esc(k)}">✕</button></div>`).join('')}<div class="note">✕ removes an item from this list and from the suggestions. Your past purchases and reports are not changed.</div></div>`:''}`;
 }
 const bmLabel=()=>{const[y,m]=UI.bm.split('-').map(Number);return MONF[m-1]+' '+y};
 function vBill(seg){
@@ -499,7 +500,7 @@ function addPur(){
   const item=$('#pi').value.trim(),qty=parseFloat(($('#pq').value||'1').replace(',','.')),total=P($('#pt').value);
   if(!$('#pp').value)return toast('Choose who paid');
   if(!item)return toast('Write the item name');if(!(qty>0))return toast('Enter a quantity');if(!(total>0))return toast('Enter the price or total');
-  DB.purchases.push({id:uid(),ts:Date.now(),date:UI.date,item,qty,unit:$('#pu').value,total,paid:$('#pp').value,staff:DB.shop.staff||''});save();toast('Added: '+item);render();
+  DB.hiddenItems=HI().filter(x=>x!==item);DB.purchases.push({id:uid(),ts:Date.now(),date:UI.date,item,qty,unit:$('#pu').value,total,paid:$('#pp').value,staff:DB.shop.staff||''});save();toast('Added: '+item);render();
 }
 function recalc(src){
   if(src==='pup')UI.pl='u';if(src==='pt')UI.pl='t';
@@ -782,6 +783,7 @@ function act(a,v,el){
     case'pullNow':toast('Fetching…');pullAll(false);break;
     case'codes':rpc('shop_keys',{p_mkey:SYNC.mk}).then(r=>{SYNC.keys=(r||[]).map(x=>({name:x.name,k:x.store_key}));saveSync();render();if(!SYNC.keys.length)toast('No stores in the cloud yet')}).catch(e=>toast('Could not get codes: '+e.message));break;
     case'shareCode':{const x=(SYNC.keys||[]).find(y=>y.name===v);if(!x)break;const c=setupCode(x.name,x.k),msg='Open the app → Settings → Cloud sync → paste this setup code:\n\n'+c;if(navigator.share)navigator.share({text:msg}).catch(()=>{});else{try{navigator.clipboard.writeText(msg);toast('Code copied')}catch(e){window.prompt('Copy this code',c)}}break}
+    case'hideItem':confirmBox('Remove “'+v+'” from this list? Past purchases and reports stay as they are.','Remove',()=>{if(!HI().includes(v))HI().push(v);save();closeModal();render()},true);break;
     case'reloadApp':location.reload();break;
     case'chkUpd':{toast('Checking for updates…');const r=window.SWREG;if(!r){toast('Updates work only in the installed app');break}r.update().then(()=>setTimeout(()=>{if(!window.__rl)toast('You have the latest version ('+APPV+')')},2500)).catch(()=>toast('Could not check. Are you online?'));break}
     case'editPur':purModal(v);break;
@@ -842,7 +844,7 @@ function loadDemo(){
   DB.days[addDays(t,-20)]={opening:20000,counted:null};save();toast('Sample data loaded');render();
 }
 
-const APPV='v11';
+const APPV='v12';
 window.addEventListener('online',()=>{syncSoon(2000);if(SYNC.mk)pullAll(true)});
 document.addEventListener('visibilitychange',()=>{if(document.hidden)syncSoon(500);else if(SYNC.mk)pullAll(true)});
 setTimeout(()=>{if(SYNC.k)pushNow(true);if(SYNC.mk)pullAll(true)},3000);
